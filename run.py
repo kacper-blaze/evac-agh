@@ -10,6 +10,7 @@ Przykłady:
 import argparse
 import os
 import sys
+import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -55,6 +56,30 @@ def make_tag(cfg):
     return "_".join(parts + [f"s{cfg.seed}"])
 
 
+def make_run_outdir(base_dir, kind):
+    """Tworzy nowy katalog przebiegu i zwraca (ścieżka, bezpieczna nazwa typu)."""
+    os.makedirs(base_dir, exist_ok=True)
+    safe_kind = re.sub(r"[^A-Za-z0-9._-]+", "_", str(kind)).strip("._")
+    safe_kind = safe_kind or "symulacja"
+
+    existing = []
+    for name in os.listdir(base_dir):
+        match = re.match(r"^(\d+)_", name)
+        if match:
+            existing.append(int(match.group(1)))
+    next_id = max(existing, default=0) + 1
+
+    # os.mkdir jest atomowe, wiec rownolegle uruchomione przebiegi dostana rozne ID.
+    while True:
+        folder_name = f"{next_id:03d}_{safe_kind}"
+        path = os.path.join(base_dir, folder_name)
+        try:
+            os.mkdir(path)
+            return path
+        except FileExistsError:
+            next_id += 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("scenario", nargs="?", default=None, help="plik YAML (brak = ustawienia domyślne)")
@@ -73,8 +98,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     cfg, _ = build_cfg(args)
-    outdir = args.out or os.path.join(HERE, cfg.output.dir)
     tag = args.tag or make_tag(cfg)
+    base_outdir = args.out or os.path.join(HERE, cfg.output.dir)
+    outdir = make_run_outdir(base_outdir, tag)
     map_path = resolve_map(cfg, args.scenario)
 
     def progress(tau, ev, mv, fl, wall):

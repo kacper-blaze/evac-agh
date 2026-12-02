@@ -26,6 +26,7 @@ class Agents:
     r: np.ndarray
     m: np.ndarray
     v0: np.ndarray          # prędkość ucieczki (bazowa)
+    vmax: np.ndarray        # indywidualna prędkość maksymalna przy panice
     vw: np.ndarray          # prędkość spaceru na imprezie
     aggr: np.ndarray        # agresja 0..1
     rho: np.ndarray         # odporność na stres (większa = mniej podatny)
@@ -106,8 +107,18 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
     N = int(ac.count)
     r = rng.uniform(ac.radius_m[0], ac.radius_m[1], N)
     free = scene.free_points(wf, float(ac.min_wall_dist_m), rng=rng, mask=reach)
+    spawn_region = getattr(ac, "spawn_region", None)
+    if spawn_region is not None:
+        region = np.asarray(spawn_region, dtype=float)
+        if (region.shape != (4,) or not np.isfinite(region).all()
+                or region[0] >= region[1] or region[2] >= region[3]):
+            raise ValueError("agents.spawn_region musi mieć postać [xmin, xmax, ymin, ymax].")
+        free = free[
+            (free[:, 0] >= region[0]) & (free[:, 0] <= region[1])
+            & (free[:, 1] >= region[2]) & (free[:, 1] <= region[3])
+        ]
     if len(free) == 0:
-        raise RuntimeError("Brak wolnych punktów w obrysie - sprawdź mapę (czy jest otwarta brama?).")
+        raise RuntimeError("Brak wolnych punktów startowych - sprawdź obrys, wyjście i agents.spawn_region.")
     rng2 = rng2 or np.random.default_rng(0)
 
     # --- grupy ---
@@ -220,6 +231,14 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
     typ[perm[n_pan + n_ign: n_pan + n_ign + n_gawk]] = T_GAWKER
 
     v0 = _truncnorm(rng, ac.v0_mps.mean, ac.v0_mps.sd, ac.v0_mps.min, ac.v0_mps.max, N)
+    vmax = _truncnorm(
+        rng,
+        bc.v_max_mps,
+        bc.v_max_sd_mps,
+        bc.v_max_min_mps,
+        bc.v_max_max_mps,
+        N,
+    )
     vw = _truncnorm(rng, ac.wander_speed_mps, 0.15, 0.2, 1.0, N)
     aggr = np.clip(rng.normal(ac.aggression.mean, ac.aggression.sd, N), 0.0, 1.0)
     rho = np.clip(rng.normal(ac.stress_resistance.mean, ac.stress_resistance.sd, N), 0.4, 2.0)
@@ -227,7 +246,7 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
     z = np.zeros(N)
     A = Agents(
         n=N, x=x, y=y, vx=z.copy(), vy=z.copy(), r=r, m=np.full(N, float(cfg.sfm.mass_kg)),
-        v0=v0, vw=vw, aggr=aggr, rho=rho, p=z.copy(), typ=typ,
+        v0=v0, vmax=vmax, vw=vw, aggr=aggr, rho=rho, p=z.copy(), typ=typ,
         state=np.zeros(N, dtype=np.int8), mode=np.zeros(N, dtype=np.int8), gid=gid,
         tmove=np.full(N, np.inf), target=-np.ones(N, dtype=np.int32), v0eff=z.copy(),
         wx=x.copy(), wy=y.copy(), cx=x.copy(), cy=y.copy(), coh=z.copy(),

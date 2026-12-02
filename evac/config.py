@@ -72,6 +72,7 @@ DEFAULTS: dict[str, Any] = {
         "group_share": 0.5,              # odsetek osób w grupach
         "group_size": [2, 5],
         "party_phase_s": 60.0,           # czas "imprezy" przed alarmem (0 = od razu alarm)
+        "spawn_region": None,            # [xmin, xmax, ymin, ymax] ogranicza losowanie pozycji startowych
         "stress_resistance": {"mean": 1.0, "sd": 0.25},
         "aggression": {"mean": 0.3, "sd": 0.15},
         "min_wall_dist_m": 0.5,
@@ -98,6 +99,9 @@ DEFAULTS: dict[str, Any] = {
         "majority": 0.5,                 # ułamek sąsiadów w ruchu, po którym rusza ignorujący
         "ignore_fallback_s": 180.0,      # bezpiecznik: po tylu s od alarmu ruszają wszyscy (null = wyłączony)
         "v_max_mps": 3.0,                # prędkość pożądana przy panice p=1
+        "v_max_sd_mps": 0.25,            # indywidualne odchylenie prędkości maksymalnej
+        "v_max_min_mps": 1.0,            # dolne ograniczenie indywidualnej prędkości maksymalnej
+        "v_max_max_mps": 5.0,            # górne ograniczenie indywidualnej prędkości maksymalnej
         "contagion": {"radius_m": 3.0, "rate_per_s": 0.15, "saturation": 3.0, "decay_per_s": 0.01},
         "group_cohesion": {"gain": 0.15, "free_dist_m": 2.0},
         # gapie: typ agenta; po zauważeniu zdarzenia idą na punkt obserwacji zamiast uciekać (wymaga alarm.mode=staged)

@@ -14,6 +14,11 @@ Uruchomienie z katalogu `evac-agh`:
 python run.py [SCENARIUSZ] [opcje]
 ```
 
+Każdy pojedynczy przebieg jest zapisywany w osobnym katalogu wewnątrz folderu
+wyników, np. `results/001_N3000_normalny_pozar_s42/`. Kolejne przebiegi dostają
+automatycznie kolejne numery. `--out` wskazuje katalog bazowy, a nie bezpośredni
+folder jednego przebiegu.
+
 `SCENARIUSZ` to opcjonalna ścieżka do pliku YAML. Bez niej używane są wartości
 domyślne z `evac/config.py`. Przykładowo:
 
@@ -227,6 +232,9 @@ behaviour:
   majority: 0.5
   ignore_fallback_s: 180.0
   v_max_mps: 3.0
+  v_max_sd_mps: 0.25
+  v_max_min_mps: 1.0
+  v_max_max_mps: 5.0
   contagion: {radius_m: 3.0, rate_per_s: 0.15, saturation: 3.0, decay_per_s: 0.01}
   group_cohesion: {gain: 0.15, free_dist_m: 2.0}
   gawkers:
@@ -342,7 +350,10 @@ output:
   oddziaływania społeczne, sprężystość/tarcie kontaktu i siły ścian.
 - `agents.*` określa populację i rozkłady cech. `v0_mps` ma postać
   `{mean, sd, min, max}`, `radius_m` i `group_size` są przedziałami włącznie.
-  `clusters` steruje udziałem grup rozpoczynających blisko grilli/ławek.
+  `spawn_region: [xmin, xmax, ymin, ymax]` opcjonalnie ogranicza losowanie
+  pozycji początkowych do prostokąta w metrach; poza nim geometria mapy
+  pozostaje bez zmian. `clusters` steruje udziałem grup rozpoczynających
+  blisko grilli/ławek.
 - `alarm.mode`: `legacy` powoduje alarm jednocześnie dla wszystkich;
   `staged` rozsyła informację falą, sąsiadami, dymem i/lub komunikatem.
   Opóźnienia i zasięgi `alarm.*` wyrażane są w sekundach/metrach, chyba że

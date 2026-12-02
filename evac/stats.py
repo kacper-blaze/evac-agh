@@ -177,6 +177,7 @@ def write_outputs(res, outdir: str, tag: str = "run") -> dict:
         {"id": i, "typ": int(A.typ[i]), "grupa": int(A.gid[i]), "t_start_s": A.t_start[i],
          "t_exit_s": A.t_exit[i], "t_fall_s": A.t_fall[i],
          "brama": res.exit_ids[A.exit_k[i]] if A.exit_k[i] >= 0 else "",
+         "v0_mps": round(float(A.v0[i]), 3), "vmax_mps": round(float(A.vmax[i]), 3),
          "odl_od_zdarzenia_m": round(float(A.dist_event[i]), 1), "t_zauwazenia_s": A.t_notice[i],
          "uraz": int(A.inj[i]), "dawka_Nspm": round(float(A.dose[i]), 0), "zmiany_bramy": int(A.n_switch[i])}
         for i in range(A.n)])

@@ -5,7 +5,7 @@
 #   python run.py scenarios/etap2.yaml --variant remont_czwartek     # zamknięte W2, W4, Z1, Z2
 #   python run.py scenarios/etap2.yaml --event huk --seed 7          # inne zdarzenie, inne miejsce
 #   python run_matrix.py scenarios/etap2.yaml --n 3000 6000 10000 --workers 4
-map: mapa_ms_3_oba_ploty.json                # mapa zespołu - można podmieniać bez zmian w kodzie
+map: mapa_ms_3_oba_ploty.json               # mapa zespołu - można podmieniać bez zmian w kodzie
 map_extras: mapa_dodatki.json    # tunele W1-W3, ławki, PRZYKŁADOWE grille i drzewa
 seed: 42
 variant: normalny              # normalny | remont | czwartek | remont_czwartek  (--variant)
@@ -30,7 +30,10 @@ alarm:
   prep_delay_s: [0, 6]
 
 behaviour:
-  v_max_mps: 1.9                 # (wstępne, było 3.0) prędkość pożądana przy panice
+  v_max_mps: 1.3             # (wstępne, było 3.0) prędkość pożądana przy panice
+  v_max_sd_mps: 0.25             # odchylenie osobnicze przy panice
+  v_max_min_mps: 0.7             # nikt nie przekroczy dolnego zakresu
+  v_max_max_mps: 1.9            # nikt nie przekroczy górnego zakresu
   ignore_alarm_share: 0.20
   panic_initial_share: 0.05
   gawkers: {share: 0.05}         # (wstępne) odsetek gapiów - do ustalenia

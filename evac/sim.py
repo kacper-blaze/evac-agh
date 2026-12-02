@@ -463,7 +463,7 @@ class Simulation:
         # prędkość pożądana
         mv = np.flatnonzero(A.state == MOVING)
         if len(mv):
-            base = A.v0[mv] * (1 - A.p[mv]) + float(bc.v_max_mps) * A.p[mv]
+            base = A.v0[mv] * (1 - A.p[mv]) + A.vmax[mv] * A.p[mv]
             slow = 1.0 - float(hz.slow_factor) * np.clip(A.smoke[mv], 0, 1)
             A.v0eff[mv] = base * np.maximum(slow, 0.3) * self.hurry
             ds = bc.density_speed

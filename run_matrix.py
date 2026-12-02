@@ -36,12 +36,13 @@ def one(job):
     from evac.render import render_video
     from evac.sim import Simulation
     from evac.stats import write_outputs
-    from run import build_cfg, make_tag, resolve_map
+    from run import build_cfg, make_run_outdir, make_tag, resolve_map
     scen, n, name, closed, variant, event, seed, outdir, backend, video, sets = job
     a = argparse.Namespace(scenario=scen, n=n, seed=seed, closed=closed, tmax=None, party=None, set=sets,
                            variant=variant, event=event)
     cfg, _ = build_cfg(a)
     tag = make_tag(cfg) if variant else f"N{n}_{name}_s{seed}"
+    outdir = make_run_outdir(outdir, tag)
     sim = Simulation(cfg, resolve_map(cfg, scen), backend=backend, record=video)
     res = sim.run()
     out = write_outputs(res, outdir, tag)
