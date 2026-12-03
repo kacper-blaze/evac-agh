@@ -258,17 +258,18 @@ class SmokeAdv:
             self.wind0 *= self.wind_factor
         self.wind = self.wind0.copy()
         self.gust_sd = float(w.gust_sd_mps) * (self.wind_factor if self.weather is None else 1.0)
-        self.sources = []      # (j, i, t_start, skala)
+        self.sources = []      # (j, i, t_start, skala, czas palenia albo None = wspólny burnout_s)
         for s in sources:
             self.sources.append((int((s["xy"][1] - self.y0) / h), int((s["xy"][0] - self.x0) / h),
-                                 float(s.get("t", 0.0)), float(s.get("scale", 1.0))))
+                                 float(s.get("t", 0.0)), float(s.get("scale", 1.0)), s.get("burnout")))
         self.c = np.zeros((self.ny, self.nx))
         self.t = 0.0
 
-    def _src_factor(self, age):
+    def _src_factor(self, age, burnout=None):
         if age < 0:
             return 0.0
-        if self.burnout is not None and age > self.burnout:
+        burnout = self.burnout if burnout is None else float(burnout)
+        if burnout is not None and age > burnout:
             return 0.0
         if self.weather is not None and self.fire_effects:
             age *= self.weather.fire_factor
@@ -290,8 +291,8 @@ class SmokeAdv:
         fy = m[1:, :] * m[:-1, :]
         for _ in range(nsub):
             c = self.c
-            for j, i, t0, scale in self.sources:
-                q = self.rate * scale * self._src_factor(self.t - t0) * s
+            for j, i, t0, scale, burnout in self.sources:
+                q = self.rate * scale * self._src_factor(self.t - t0, burnout) * s
                 if self.weather is not None and self.fire_effects:
                     q *= self.weather.smoke_factor
                 if q > 0:

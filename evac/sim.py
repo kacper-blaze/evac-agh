@@ -100,6 +100,10 @@ class Simulation:
                                weather=self.weather, crowds=self.events.crowds)
         self.A.vw *= self.weather.speed_factor
         self.phys = Physics(sc, cfg, self.A, self.wf, self.nav, self.open, backend=backend)
+        self.weather.apply_ice(self.phys.P)
+        self.rng_slip = np.random.default_rng([int(cfg.seed), 17])
+        self.n_slips = 0
+        self.slipped = np.zeros(self.A.n, dtype=bool)   # leży po poślizgnięciu (do wideo)
         if float(cfg.agents.party_phase_s) > 0:
             self.phys.e_open[:] = 0      # w fazie imprezy nikt nie wychodzi przez bramy
         self.exit_ids = [e.id for e in sc.exits]
@@ -133,6 +137,15 @@ class Simulation:
             for part in np.split(order, bounds):
                 if len(part) >= 2:
                     self.members[int(self.A.gid[part[0]])] = part
+        # reakcja lokalna (małe zdarzenie, bez ewakuacji całego terenu) - patrz evac/alarm.py
+        self.local_mode = bool(self.events.local_only) and self.staged
+        if self.events.local_only and not self.staged:
+            print("Uwaga: response: local wymaga alarm.mode: staged - używam zwykłej ewakuacji")
+        self.local_over = False
+        self.escalated_at = None
+        self.stepping = np.zeros(self.A.n, dtype=bool)   # właśnie odsuwa się od zagrożenia
+        self.t_step = np.full(self.A.n, np.nan)          # od kiedy się odsuwa
+        self.stepped = np.zeros(self.A.n, dtype=bool)    # odsunął się choć raz
         self.t_inj = np.full(self.A.n, np.nan)
         self.res.extra["t_inj"] = self.t_inj
         # mapa cieplna (maks. gęstość i ciśnienie na siatce 2 m)
@@ -182,7 +195,7 @@ class Simulation:
         if not ev.fires or not cfg.hazard.enabled:
             return None, 0.0
         if str(cfg.hazard.model) == "advection" or self.weather.enabled:
-            src = [{"xy": f["xy"], "t": f["t"]} for f in ev.fires]
+            src = [{"xy": f["xy"], "t": f["t"], "burnout": f.get("burnout")} for f in ev.fires]
             return SmokeAdv(self.scene, cfg, src, rng=np.random.default_rng([int(cfg.seed), 11]),
                             weather=self.weather), -1e9
         sm = Smoke(self.scene, cfg)
@@ -271,7 +284,9 @@ class Simulation:
                 if frac >= float(bc.majority):
                     A.tmove[q] = tau + self.rng.uniform(0.0, 2.0)
         fb = bc.ignore_fallback_s
-        if fb is not None and self.staged:      # bezpiecznik liczony od chwili zauważenia zdarzenia
+        if fb is not None and self.staged and self.local_mode:
+            pass                                 # reakcja lokalna: ignorujący nie muszą nigdzie iść
+        elif fb is not None and self.staged:      # bezpiecznik liczony od chwili zauważenia zdarzenia
             m = ign_m & (tau - A.t_notice >= float(fb))
             A.tmove[m] = tau
         elif fb is not None and tau >= float(fb):
@@ -518,8 +533,9 @@ class Simulation:
             S += np.bincount(i, weights=wi, minlength=len(alive))
             S += np.bincount(j, weights=wj, minlength=len(alive))
         pa = A.p[alive]
-        dp = float(ct.rate_per_s) * np.minimum(S / float(ct.saturation), 1.0) * (1 - pa) / A.rho[alive]
-        dp -= float(ct.decay_per_s) * pa
+        rate = float(ct.rate_per_s) * (float(self.cfg.alarm.local.contagion_factor) if self.local_mode else 1.0)
+        dp = rate * np.minimum(S / float(ct.saturation), 1.0) * (1 - pa) / A.rho[alive]
+        dp -= (float(ct.decay_per_s) + (float(self.cfg.alarm.local.calm_per_s) if self.local_mode else 0.0)) * pa
         A.p[alive] = np.clip(pa + dp * dt, 0.0, 1.0)
         if self.steward_gates.any():     # służby uspokajają osoby w swoim zasięgu
             stw = self.cfg.stewards
@@ -529,6 +545,8 @@ class Simulation:
                 nearst = alive[dmin < float(stw.radius_m)]
                 A.p[nearst] *= 1.0 - float(stw.calm_per_s) * dt
         pan = alive[A.typ[alive] == T_PANICKER]
+        if self.local_mode:      # małe zdarzenie: panikuje tylko ten, kto je zauważył (inaczej zaraża cały teren)
+            pan = pan[A.aw[pan] != AW_UNAWARE]
         A.p[pan] = np.maximum(A.p[pan], PANICKER_P)
         # prędkość pożądana
         mv = np.flatnonzero(A.state == MOVING)
@@ -572,6 +590,23 @@ class Simulation:
             A.state[up] = MOVING
             A.press_t[up] = 0.0
             self.t_down[up] = np.nan
+
+    # ------------------------------------------------------------- poślizgnięcia
+    def _slips(self, tau, dt):
+        if self.weather.ice <= 0:
+            return
+        A = self.A
+        self.slipped &= A.state == FALLEN
+        mv = np.flatnonzero(A.state == MOVING)
+        fall = mv[self.weather.slips(np.hypot(A.vx[mv], A.vy[mv]), dt, self.rng_slip)]
+        if not len(fall):
+            return
+        A.state[fall] = FALLEN
+        A.vx[fall] = 0.0
+        A.vy[fall] = 0.0
+        A.t_fall[fall] = np.where(np.isnan(A.t_fall[fall]), tau, A.t_fall[fall])
+        self.n_slips += len(fall)
+        self.slipped[fall] = True
 
     # ------------------------------------------------------------ osoby w ścianie
     def _unstick(self):
@@ -621,6 +656,7 @@ class Simulation:
             "unaware": int(((A.aw == AW_UNAWARE) & (st == IDLE)).sum()) if self.staged else 0,
             "gawkers": int(A.gawking.sum()),
             "returning": int(A.returning.sum()),
+            "slips_total": int(self.n_slips),
             "injured_light": int((A.inj == INJ_LIGHT).sum()),
             "injured_severe": int((A.inj == INJ_SEVERE).sum()),
             "mean_p": float(A.p[(st != EVACUATED) & (st != SHELTERED)].mean()) if ((st != EVACUATED) & (st != SHELTERED)).any() else 0.0,
@@ -661,7 +697,15 @@ class Simulation:
             "open": self.open.copy(),
             "aw": A.aw.copy(), "gawk": A.gawking.copy() | A.returning, "inj": A.inj.copy(),
             "zones": [float(z["R"]) if tau >= z["t"] else 0.0 for z in self.events.zones],
+            "vehicles": [v["xy"].copy() if tau >= v["t"] else None for v in self.events.vehicles],
+            "pa_fail": bool(self.events.pa_failure) and tau >= 0,
+            "slips": int(self.n_slips),
+            "veh_hits": int(sum(v["hits"] for v in self.events.vehicles)),
+            "local": bool(self.local_mode) and tau >= 0,
+            "escalated": self.escalated_at is not None,
         }
+        if self.weather.ice > 0:
+            fr["slip"] = self.slipped & (A.state == FALLEN)
         if self.smoke is not None:
             fr["smoke"] = self.smoke.snapshot_u8()
         if self.gas is not None:
@@ -700,6 +744,7 @@ class Simulation:
                 self._activate(tau)
                 if self.members:
                     self._return_step(tau)
+                self._slips(tau, cdt)
                 self._psychology(tau, cdt)
                 self._hazard_update(tau)
                 self._shelter_arrivals(tau)
@@ -729,6 +774,9 @@ class Simulation:
                 busy = busy | ((st == FALLEN) & (self.A.inj < INJ_SEVERE))
             if self.alarm_done and not busy.any():
                 break
+            if self.local_mode and self.local_over and not (st == MOVING).any() and not self.stepping.any() \
+                    and not ((st == IDLE) & np.isfinite(self.A.tmove)).any():
+                break                            # małe zdarzenie minęło, nikt już nie wychodzi
             if tau >= tmax:
                 break
             # ---- część "szybka": fizyka
@@ -745,4 +793,9 @@ class Simulation:
         self.res.wall_time_s = _time.time() - wall0
         self.res.backend = self.phys.backend
         self.res.open_final = [int(o) for o in self.open]
+        self.res.extra["poslizgniecia"] = int(self.n_slips)
+        self.res.extra["reakcja"] = "lokalna" if self.events.local_only and self.staged else "ewakuacja"
+        self.res.extra["eskalacja_s"] = "" if self.escalated_at is None else round(float(self.escalated_at), 1)
+        self.res.extra["odsuneli_sie"] = int(self.stepped.sum())
+        self.res.extra["potraceni_przez_pojazd"] = int(sum(v["hits"] for v in self.events.vehicles))
         return self.res

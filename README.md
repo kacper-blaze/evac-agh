@@ -30,8 +30,11 @@ python run_matrix.py scenarios/etap2.yaml --maps plot_gora plot_dol oba_ploty be
 # etap 1 (stara mapa, stare zachowanie) - działa bez zmian
 python run.py scenarios/juwenalia.yaml
 ```
-Wyniki w `results/`: `*_summary.csv`, `*_gates.csv`, `*_timeseries.csv`, `*_agents.csv`, `*_events.csv`,
-`*_ruszenie_vs_odleglosc.csv`, `*_krzywa_ewakuacji.png`, `*_mapa_zatorow.png`, `*.mp4`.
+Wyniki: film `results/<nazwa>.mp4`, a tabele i wykresy w osobnym folderze przebiegu `results/<nazwa>/`:
+`*_summary.csv`, `*_gates.csv`, `*_timeseries.csv`, `*_agents.csv`, `*_events.csv`,
+`*_ruszenie_vs_odleglosc.csv`, `*_krzywa_ewakuacji.png`, `*_mapa_zatorow.png` (w seriach także `*_config.yaml`).
+`<nazwa>` = liczba osób, wariant bram, zdarzenie, mapa, pogoda, ziarno, np. `N3000_normalny_spirytus_wiatr_zmienny_s42`.
+Zbiorcze pliki serii (`matrix.csv`, `matrix_summary.csv/.md`) zostają bezpośrednio w `results/`.
 
 ## Co jest czym
 | plik | rola |
@@ -42,8 +45,8 @@ Wyniki w `results/`: `*_summary.csv`, `*_gates.csv`, `*_timeseries.csv`, `*_agen
 | `evac/agents.py` | tworzenie agentów: grupy, typy (zwykli / ignorujący / panikujący / gapie), skupiska, znajomość bram |
 | `evac/engine.py` | fizyka SFM: jądro pętlowe (Numba) i wariant NumPy |
 | `evac/sim.py` | pętla główna |
-| `evac/events.py` | zdarzenia: pożar, huk, pakunek, burza, blokada bramy, awaria nagłośnienia |
-| `evac/weather.py` | niezależna pogoda: harmonogram / błądzenie wiatru, deszcz, ciemność, strefa pożaru |
+| `evac/events.py` | zdarzenia: pożar, huk, pakunek, burza, blokada bramy, awaria nagłośnienia, płonący alkohol, petardy, pojazd (koparka) |
+| `evac/weather.py` | niezależna pogoda: harmonogram / błądzenie wiatru, deszcz, ciemność, śliskość, strefa pożaru |
 | `evac/alarm.py` | alarm etapowy (nieświadomy → zauważył → zdecydował → ucieka) i gapie |
 | `evac/choice.py` | wybór wyjścia: softmax, znajomość bram, naśladowanie, lokalny zator |
 | `evac/injury.py` | obrażenia stopniowane (dawka urazu) |
@@ -97,6 +100,44 @@ otwartego zadaszonego przejścia. Wszystkie nowe współczynniki są ilustracyjn
 Serie mają osobne kolumny mapy i pogody; agregacja i nazwy plików rozdzielają kombinacje czynników.
 Szczegóły konfiguracji: `USTAWIENIA_I_PARAMETRY.md`.
 
+## Scenariusze z zajęć
+
+| zestaw / pogoda | co się dzieje |
+|---|---|
+| `--event spirytus` | rozlany i podpalony spirytus: płonąca kałuża (do 3 m), gaśnie po 90 s; **reakcja lokalna** |
+| `--event maly_pozar` | mały pożar grilla, ugaszony po 2 min; **reakcja lokalna** |
+| `--event maly_pozar_eskalacja` | mały pożar, którego nikt nie gasi; po 90 s ogłoszona ewakuacja całego terenu |
+| `--event wybuch_gazu` | wybuch butli przy grillu (strefa, poszkodowani, panika), po 2 s pożar w tym samym miejscu |
+| `--event petardy` | 15 petard w ciągu 2 min w promieniu 40 m; co 10. rani kogoś obok; **reakcja lokalna** |
+| `--event wiele_ognisk` | 3 grille zapalają się w ciągu 60 s |
+| `--event grill_fajerwerki` | pali się grill, 15 s później ktoś puszcza fajerwerki obok (20 wystrzałów) |
+| `--event koparka` | student UEK jedzie koparką od północy, na południu palą się 2 śmietniki, po 30 s pół litra z Kapitolu się pali |
+| `--event sama_koparka` | sama koparka, do porównania |
+| `--weather slisko` | śliskie miasteczko: wolniej, słabsze przyspieszanie, łatwiej upaść w ścisku, poślizgnięcia przy biegu |
+
+```
+python run.py scenarios/etap2.yaml --event koparka
+python run.py scenarios/etap2.yaml --event grill_fajerwerki --weather slisko
+python run_matrix.py scenarios/etap2.yaml --variants normalny --n 3000 --events spirytus wybuch_gazu petardy wiele_ognisk grill_fajerwerki koparka --weathers bez_wiatru slisko --seeds 1 2 3 --workers 4
+```
+Nowe typy zdarzeń (`spill`, `firecrackers`, `vehicle`) oraz `count`, `t_spread_s`, `at: prev` są opisane
+w `USTAWIENIA_I_PARAMETRY.md` (rozdz. 5). Miejsca Kapitolu, śmietników i trasa koparki są **umowne**
+(regiony w `scenarios/etap2.yaml`); można je podać dokładnie przez `xy`. W wynikach: `potraceni_przez_pojazd`,
+`poslizgniecia`, `slisko_poziom`.
+
+### Reakcja lokalna (małe zdarzenia)
+
+Przy małym zdarzeniu (`response: local` w zdarzeniu) nie ma ewakuacji całego terenu: brak komunikatu
+globalnego, zdarzenie zauważają tylko osoby w promieniu `notice_radius_m`. Kto stoi bliżej niż `safe_radius_m`,
+odsuwa się na bezpieczną odległość i zostaje; do domu idzie tylko część `leave_share`, panikujący i ci,
+których panika przekroczy `alarm.local.leave_panic`. Zarażanie paniką jest słabsze (`alarm.local.contagion_factor`),
+a ludzie się uspokajają (`calm_per_s`), więc mały incydent nie wywołuje lawiny ucieczki. Po wygaśnięciu
+zdarzenia impreza trwa dalej, a symulacja kończy się, gdy nikt już nie wychodzi. `escalate_after_s`: jeśli
+zdarzenie nadal trwa po tym czasie, ogłaszana jest ewakuacja całego terenu. Jedno zdarzenie bez
+`response: local` (np. wybuch, koparka) oznacza zwykłą ewakuację. Wyniki: `reakcja`, `odsuneli_sie`, `eskalacja_s`.
+Przykład (N = 1000, ziarno 42): spirytus - do domu poszło ok. 2%, mały pożar ok. 17%, petardy ok. 24%,
+mały pożar bez gaszenia - eskalacja po 90 s i ewakuacja 100%. Liczby ilustracyjne, bez kalibracji.
+
 ## Ponowny wybór wyjścia przy zatorach
 
 Etap 2 włącza `exits.choice.adaptive.enabled: true`. Agenci porównują przewidywany czas
@@ -122,6 +163,7 @@ python tests/test_new_map.py        # płot szczelny, 4 warianty, nikt w odcięt
 python tests/test_backends.py       # zgodność jądra pętlowego i NumPy
 python tests/test_map_geometry.py   # stara mapa
 python -m pytest -q tests/test_weather_events.py   # pogoda, nowe zdarzenia, niezależność czynników
+python -m pytest -q tests/test_new_scenarios.py    # spirytus, petardy, wiele ognisk, koparka, ślisko
 ```
 
 ## Backend fizyki

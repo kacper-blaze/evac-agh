@@ -41,6 +41,10 @@ DEFAULTS: dict[str, Any] = {
                  "fire_growth_factor": 0.55, "smoke_factor": 0.6},
         "darkness": {"level": 0.0, "visibility_factor": 0.35, "speed_factor": 0.75,
                      "knowledge_factor": 0.5},
+        # śliska nawierzchnia (gołoledź, rozlane piwo, błoto): wolniejszy chód, słabsze przyspieszanie (większe tau SFM),
+        # łatwiejsze przewrócenie w ścisku i losowe poślizgnięcia przy szybkim ruchu; wszystko ILUSTRACYJNE
+        "ice": {"level": 0.0, "speed_factor": 0.7, "tau_factor": 1.8, "fall_threshold_factor": 0.7,
+                "slip_rate_per_s": 0.002, "slip_speed_mps": 1.2},
         "fire": {"wind_growth_per_mps": 0.15, "r0_m": 1.0, "spread_mps": 0.04,
                  "wind_stretch_per_mps": 0.75, "zone_cost": 80.0, "push_mps2": 2.5},
     },
@@ -54,6 +58,8 @@ DEFAULTS: dict[str, Any] = {
         "deszcz": {"rain": {"intensity": 1.0}},
         "ciemnosc": {"darkness": {"level": 1.0}},
         "deszcz_i_wiatr": {"rain": {"intensity": 1.0}, "wind": {"speed_mps": 1.5}},
+        "slisko": {"ice": {"level": 1.0}},
+        "slisko_ciemnosc": {"ice": {"level": 1.0}, "darkness": {"level": 1.0}},
     },
     "gas": {"diffusion_m2s": 0.4, "decay_per_s": 0.005, "source_rate": 1.0,
             "growth_s": 0.0, "burnout_s": None, "wind_factor": 0.45},  # abstrakcyjna chmura przy ziemi
@@ -122,6 +128,9 @@ DEFAULTS: dict[str, Any] = {
         "word_of_mouth": {"radius_m": 4.0, "rate_per_s": 0.25},   # uciekający sąsiedzi "informują" nieświadomych
         "smoke_notice_conc": 0.15,       # dym o takim stężeniu sam zwraca uwagę
         "keep_wandering": True,          # nieświadomi dalej spacerują jak na imprezie
+        # reakcja lokalna (zdarzenia z response: local): słabsze zarażanie paniką, uspokajanie się, wyższy próg
+        # "idę do domu" - małe zdarzenie nie wywołuje lawiny paniki (wartości ILUSTRACYJNE)
+        "local": {"contagion_factor": 0.25, "calm_per_s": 0.03, "leave_panic": 0.65},
     },
     "behaviour": {
         "react_delay_s": [0.0, 30.0],    # losowe opóźnienie ruszenia po alarmie

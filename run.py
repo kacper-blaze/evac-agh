@@ -102,7 +102,8 @@ def main(argv=None):
     for e in sim.events.all:
         print(f"Zdarzenie: {e['label']} t={e['t']:.0f}s w ({e['xy'][0]:.1f}, {e['xy'][1]:.1f})")
     res = sim.run()
-    out = write_outputs(res, outdir, tag)
+    rundir = os.path.join(outdir, tag)          # tabele i wykresy: osobny folder na każdy przebieg
+    out = write_outputs(res, rundir, tag)
     print("\n=== PODSUMOWANIE ===")
     for k, v in out["summary"].items():
         print(f"{k:38s} {v}")
@@ -113,7 +114,7 @@ def main(argv=None):
             progress_every=int(cfg.output.render_progress_every),
         )
         print("Wideo:", vp)
-    print("Wyniki w:", outdir)
+    print("Wyniki w:", rundir)
     return res
 
 

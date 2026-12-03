@@ -81,6 +81,37 @@ event_presets:
   pozar_blokada_W1:       [{type: fire, t_s: 0, at: grill}, {type: gate_block, t_s: 45, gate: W1}]
   # stałe miejsce jak w etapie 1:  [{type: fire, t_s: 0, xy: [80, 219]}]
 
+  # --- scenariusze z zajęć (wszystkie liczby ILUSTRACYJNE; miejsca umowne - podmienić na xy z mapy) ---
+  # response: local = małe zdarzenie, bez ewakuacji terenu: pobliscy (notice_radius_m) odsuwają się na
+  # safe_radius_m i zostają, do domu idzie leave_share + przestraszeni; escalate_after_s = ewakuacja, jeśli nadal trwa
+  # spirytus wylany na ziemię i podpalony: płonąca kałuża rośnie do 3 m, gaśnie po 90 s
+  spirytus: [{type: spill, t_s: 0, at: random, r_max_m: 3.0, burnout_s: 90, response: local, safe_radius_m: 8, notice_radius_m: 25, leave_share: 0.05}]
+  # mały pożar (grill), ugaszony po 2 min - impreza trwa dalej
+  maly_pozar: [{type: fire, t_s: 0, at: grill, label: mały pożar, burnout_s: 120, response: local, safe_radius_m: 15, notice_radius_m: 40, leave_share: 0.1}]
+  # mały pożar, którego nikt nie gasi: po 90 s ogłoszona ewakuacja całego terenu
+  maly_pozar_eskalacja: [{type: fire, t_s: 0, at: grill, label: mały pożar, response: local, safe_radius_m: 15, notice_radius_m: 40, leave_share: 0.1, escalate_after_s: 90}]
+  # wybuch gazu z butli przy grillu, po nim pożar w tym samym miejscu
+  wybuch_gazu:
+    - {type: explosion, t_s: 0, at: grill, label: wybuch butli z gazem, r0_m: 8, panic_peak: 0.9, scale_m: 40, casualties: 6, severe_share: 0.5}
+    - {type: fire, t_s: 2, at: prev, label: pożar po wybuchu}
+  # rzucanie petard: 15 huków przez 2 min w promieniu 40 m; co 10. rani osobę obok
+  petardy: [{type: firecrackers, t_s: 0, at: random, count: 15, duration_s: 120, spread_m: 40, panic_peak: 0.35, scale_m: 20, casualty_prob: 0.1, response: local, safe_radius_m: 6, notice_radius_m: 30, leave_share: 0.1}]
+  # wiele ognisk: 3 grille zapalają się w ciągu 60 s
+  wiele_ognisk: [{type: fire, t_s: 0, at: grill, count: 3, t_spread_s: 60, label: ognisko}]
+  # zapalił się grill, więc ktoś puszcza fajerwerki (15 s po pożarze, w promieniu 15 m od grilla)
+  grill_fajerwerki:
+    - {type: fire, t_s: 0, at: grill}
+    - {type: firecrackers, t_s: 15, at: prev, label: fajerwerk, count: 20, duration_s: 90, spread_m: 15, panic_peak: 0.5, scale_m: 30, casualty_prob: 0.15}
+  # student UEK jedzie koparką od strony północnej, po drugiej (południowej) stronie palą się śmietniki,
+  # ktoś z Kapitolu zrzucił pół litra i się pali (miejsce Kapitolu - umowne, podać xy budynku)
+  koparka:
+    - {type: vehicle, t_s: 0, label: koparka, from: {at: random, region: [60, 100, 222, 240]}, to: {at: random, region: [30, 80, 110, 160]}, speed_mps: 1.5, radius_m: 2.0, severe_share: 0.3}
+    - {type: fire, t_s: 10, at: random, region: [15, 90, 60, 100], count: 2, t_spread_s: 30, label: śmietnik}
+    - {type: spill, t_s: 30, at: random, region: [85, 114, 160, 210], label: pół litra z Kapitolu}
+  # sama koparka (bez ognia) - do porównania wpływu pojazdu
+  sama_koparka: [{type: vehicle, t_s: 0, from: {at: random, region: [60, 100, 222, 240]}, to: {at: random, region: [30, 80, 110, 160]}, speed_mps: 1.5}]
+# śliskie miasteczko = pogoda:  --weather slisko   (albo slisko_ciemnosc; z innym zdarzeniem: --event pozar --weather slisko)
+
 # --- scenariusze dodatkowe (domyślnie wyłączone; włączenie: wpis tutaj albo --set) ---
 stewards:                        # służby porządkowe przy bramach: informują, przekierowują, uspokajają
   enabled: false                 #   --set stewards.enabled=true

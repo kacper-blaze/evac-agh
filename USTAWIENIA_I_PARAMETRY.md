@@ -410,8 +410,11 @@ alarmu. Zdarzenie położeniowe przyjmuje `xy: [x,y]` albo `at`:
 - `at: grill` — losowy grill w aktywnej części mapy;
 - `at: random` — losowy punkt aktywnej części;
 - `at: [[x1,y1], [x2,y2], ...]` — losowanie z listy punktów;
+- `at: prev` — miejsce poprzedniego zdarzenia z listy (np. pożar po wybuchu, fajerwerki przy grillu);
 - opcjonalne `region: [xmin,xmax,ymin,ymax]` ogranicza losowanie;
-- `label` ustala tekstową nazwę zdarzenia.
+- `label` ustala tekstową nazwę zdarzenia;
+- `count: N` powiela zdarzenie N razy z osobnym losowaniem miejsca (`at: grill` wybiera wtedy różne grille),
+  a `t_spread_s` rozrzuca czasy kopii 2..N w przedziale `[t_s, t_s + t_spread_s]`.
 
 | `type` | Parametry zdarzenia |
 |---|---|
@@ -425,6 +428,10 @@ alarmu. Zdarzenie położeniowe przyjmuje `xy: [x,y]` albo `at`:
 | `gas` | Lokalizacja, `t_s`, `source_scale` (1.0); transport w sekcji `gas`. |
 | `collapse` | Stała strefa jak dla `explosion`, bez impulsu hukowego; koło o promieniu `r0_m` staje się fizyczną przeszkodą. Parametry poszkodowanych jak w `explosion`. |
 | `crowd` | `t_s: 0`, lokalizacja, `share` (0.65) grup w skupisku, `radius_m` (8.0). Zmienia warunki początkowe bez dymu i strefy zagrożenia. |
+| (każde z miejscem) | `response`: `evacuate` (domyślnie, ewakuacja całego terenu) albo `local` (małe zdarzenie, wymaga `alarm.mode: staged`): `notice_radius_m` (30; zasięg zauważenia bez komunikatu), `safe_radius_m` (12; bliżej - odsuwają się), `leave_share` (0.1; część zauważających idzie do domu), `escalate_after_s` (brak; po tym czasie, jeśli zdarzenie trwa, ewakuacja całego terenu). Reakcja lokalna działa tylko, gdy wszystkie zdarzenia są lokalne. Pożar: `burnout_s` (gaśnie po tylu s; domyślnie `hazard.burnout_s`). Ustawienia wspólne: `alarm.local: {contagion_factor: 0.25, calm_per_s: 0.03, leave_panic: 0.65}`. |
+| `spill` | Rozlany i podpalony alkohol. Lokalizacja, `t_s`, `r0_m` (0.5), `growth_mps` (0.3), `r_max_m` (3.0), `burnout_s` (90; potem strefa znika), `zone_cost` (80), `push_mps2` (2.0), `close_gates` (false); impuls paniki `panic_peak` (0.35), `scale_m` (15), `hear_radius_m` (25); poparzeni `casualties` (1), `injury_radius_m` (2.0), `severe_share` (0). Przyciąga gapiów. |
+| `firecrackers` | Seria huków (petardy, fajerwerki). Lokalizacja środka, `t_s` (pierwszy huk), `count` (10), `duration_s` (60), `spread_m` (20), `panic_peak` (0.35), `scale_m` (20), `hear_radius_m` (60), `casualty_prob` (0; szansa, że huk rani najbliższą osobę w `injury_radius_m` 1.5), `severe_share` (0). Każdy huk jest osobnym `bang`. |
+| `vehicle` | Pojazd w ruchu (koparka). `from`, `to` (punkt `[x,y]` albo słownik jak zdarzenie, np. `{at: random, region: [...]}`; domyślnie losowy), opcjonalnie `via` (lista punktów), `speed_mps` (2.0), `radius_m` (2.0), `clearance_m` (min(radius, 1)), `zone_cost` (80), `push_mps2` (4.0), `notice_radius_m` (30), `panic_per_s` (0.05), `severe_share` (0.3). Trasa liczona po terenie dostępnym (Dijkstra, siatka 1 m, płoty i budynki omija); stojących na drodze przewraca i rani (każdego raz); w promieniu `notice_radius_m` ludzie zauważają pojazd i rośnie panika. Po dojechaniu stoi jako przeszkoda. |
 
 Nieznany typ zdarzenia jest pomijany z ostrzeżeniem. Zestawy nazwane zapisuje
 się w `event_presets`, np.:
@@ -502,7 +509,7 @@ z wybranego pliku scenariusza.
 
 Pogodę wybiera `--weather`, a serie `--weathers`. Wbudowane presety to
 `bez_wiatru`, `wiatr`, `zmiana_wiatru`, `wiatr_zmienny`, `deszcz`, `ciemnosc`,
-`deszcz_i_wiatr`. Można dopisać własne w `weather_presets`; preset zawiera
+`deszcz_i_wiatr`, `slisko`, `slisko_ciemnosc`. Można dopisać własne w `weather_presets`; preset zawiera
 wyłącznie pola sekcji `weather` i automatycznie ustawia `enabled: true`.
 Sekcja `weather_name` wybiera domyślny preset w scenariuszu.
 
@@ -550,6 +557,21 @@ gas:
   burnout_s: null              # czas emisji, niezależny od czasu palenia pożaru
   wind_factor: 0.45
 ```
+
+Śliska nawierzchnia (`--weather slisko`, `slisko_ciemnosc`, albo `--set weather.ice.level=0.5` z inną pogodą):
+
+```yaml
+  ice:
+    level: 0.0                 # zakres [0,1]; poniżej skutki przy level=1 (ILUSTRACYJNE)
+    speed_factor: 0.7          # wolniejszy chód / bieg
+    tau_factor: 1.8            # tau SFM x 1.8: słabsze przyspieszanie i hamowanie (mała przyczepność)
+    fall_threshold_factor: 0.7 # próg ciśnienia przewrócenia x 0.7: łatwiej upaść w ścisku
+    slip_rate_per_s: 0.002     # poślizgnięcia: szansa/s = level * rate * (v / slip_speed)^2
+    slip_speed_mps: 1.2
+```
+
+Poślizgnięty leży jak przewrócony (wstaje wg reguł `injury`); liczba poślizgnięć trafia do
+`*_summary.csv` (`poslizgniecia`) i szeregu czasowego (`slips_total`).
 
 Deszcz i ciemność interpolują współczynniki między brakiem wpływu a podanymi
 wartościami; ich mnożniki prędkości mnożą się. Ciemność ogranicza widzenie

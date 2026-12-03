@@ -58,8 +58,10 @@ class Weather:
         self.wind = Wind(self.cfg.wind, cfg.seed)
         self.rain = float(self.cfg.rain.intensity) if self.enabled else 0.0
         self.dark = float(self.cfg.darkness.level) if self.enabled else 0.0
-        if not (0 <= self.rain <= 1 and 0 <= self.dark <= 1):
-            raise ValueError("Intensywność deszczu i ciemności musi należeć do [0, 1]")
+        ice = getattr(self.cfg, "ice", None)
+        self.ice = float(ice.level) if (self.enabled and ice is not None) else 0.0
+        if not (0 <= self.rain <= 1 and 0 <= self.dark <= 1 and 0 <= self.ice <= 1):
+            raise ValueError("Intensywność deszczu, ciemności i śliskości musi należeć do [0, 1]")
         self.cover_mask = np.zeros_like(scene.inside)
         for polygon in scene.covered_tunnels:
             self.cover_mask |= scene._poly_mask(polygon)
@@ -71,7 +73,27 @@ class Weather:
 
     @property
     def speed_factor(self):
-        return (1 - self.rain * (1 - float(self.cfg.rain.speed_factor))) * (1 - self.dark * (1 - float(self.cfg.darkness.speed_factor)))
+        f = (1 - self.rain * (1 - float(self.cfg.rain.speed_factor))) * (1 - self.dark * (1 - float(self.cfg.darkness.speed_factor)))
+        if self.ice > 0:
+            f *= 1 - self.ice * (1 - float(self.cfg.ice.speed_factor))
+        return f
+
+    def apply_ice(self, P):
+        """Śliskość w parametrach jądra SFM: dłuższe tau (słabsze przyspieszanie), niższy próg przewrócenia."""
+        if self.ice <= 0:
+            return
+        from .engine import P_PTHR, P_TAU
+        ic = self.cfg.ice
+        P[P_TAU] *= 1 + self.ice * (float(ic.tau_factor) - 1)
+        P[P_PTHR] *= 1 - self.ice * (1 - float(ic.fall_threshold_factor))
+
+    def slips(self, speed, dt, rng):
+        """Maska poślizgnięć: szansa na sekundę rośnie z kwadratem prędkości (bieg na lodzie)."""
+        if self.ice <= 0 or not len(speed):
+            return np.zeros(len(speed), dtype=bool)
+        ic = self.cfg.ice
+        rate = self.ice * float(ic.slip_rate_per_s) * (speed / float(ic.slip_speed_mps)) ** 2
+        return rng.random(len(speed)) < 1 - np.exp(-rate * dt)
 
     @property
     def visibility_factor(self):
@@ -121,7 +143,8 @@ class Weather:
         stretch = 1 + float(fc.wind_stretch_per_mps) * speed
         for fire in fires:
             age = tau - fire["t"]
-            if age < 0 or (self.burnout is not None and age > float(self.burnout)):
+            burnout = fire.get("burnout", self.burnout)
+            if age < 0 or (burnout is not None and age > float(burnout)):
                 continue
             r = float(fc.r0_m) + float(fc.spread_mps) * age * self.fire_factor
             # Elipsa wydłuża się po zawietrznej; po stronie nawietrznej pozostaje r.

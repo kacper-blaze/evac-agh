@@ -46,7 +46,9 @@ def one(job):
                            variant=variant, event=event, weather=weather, map_name=map_name)
     cfg, raw = build_cfg(a)
     tag = make_tag(cfg) if variant else f"{make_tag(cfg)}_{name}"
-    with open(os.path.join(outdir, tag + "_config.yaml"), "w", encoding="utf-8") as f:
+    rundir = os.path.join(outdir, tag)          # tabele i wykresy przebiegu; film zostaje w outdir
+    os.makedirs(rundir, exist_ok=True)
+    with open(os.path.join(rundir, tag + "_config.yaml"), "w", encoding="utf-8") as f:
         yaml.safe_dump(raw, f, allow_unicode=True, sort_keys=False)
     print(f"   start: {tag}; zamknięte: {','.join(cfg.exits.closed) or '-'}", flush=True)
     last_progress = -30.0
@@ -60,7 +62,7 @@ def one(job):
 
     sim = Simulation(cfg, resolve_map(cfg, scen), backend=backend, record=video, progress=progress)
     res = sim.run()
-    out = write_outputs(res, outdir, tag)
+    out = write_outputs(res, rundir, tag)
     if video:
         print(f"   [{tag}] renderowanie filmu", flush=True)
         render_video(

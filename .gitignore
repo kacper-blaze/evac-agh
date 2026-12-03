@@ -4,6 +4,7 @@ __pycache__/
 
 # Virtual environments
 .venv/
+.venv-win/
 venv/
 
 # Local IDE settings
