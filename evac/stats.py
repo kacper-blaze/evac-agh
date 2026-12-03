@@ -6,7 +6,7 @@ import os
 
 import numpy as np
 
-from .agents import EVACUATED, FALLEN, INJ_LIGHT, INJ_SEVERE, T_GAWKER, T_IGNORER, T_NORMAL, T_PANICKER
+from .agents import EVACUATED, FALLEN, SHELTERED, INJ_LIGHT, INJ_SEVERE, T_GAWKER, T_IGNORER, T_NORMAL, T_PANICKER
 
 
 def _pct(a, q):
@@ -65,8 +65,17 @@ def _extended(res, evac) -> dict:
     prim = ev.primary if ev is not None else None
     severe = A.inj == INJ_SEVERE
     light = A.inj == INJ_LIGHT
+    sheltered = A.state == SHELTERED
     out = {
         "wariant": cfg.variant or "-",
+        "wybor_adaptacyjny": int(bool(cfg.exits.choice.adaptive.enabled) and str(cfg.exits.choice.mode) == "softmax"),
+        "informacja_o_bramach": cfg.exits.choice.adaptive.information if cfg.exits.choice.adaptive.enabled else "lokalna",
+        "mapa": cfg.map,
+        "pogoda": (cfg.weather_name or "wlasna") if cfg.weather.enabled else "legacy",
+        "deszcz_intensywnosc": float(cfg.weather.rain.intensity) if cfg.weather.enabled else 0.0,
+        "ciemnosc_poziom": float(cfg.weather.darkness.level) if cfg.weather.enabled else 0.0,
+        "w_schronieniu": int(sheltered.sum()),
+        "czas_dotarcia_do_schronienia_s": round(float(np.nanmax(A.t_shelter)), 1) if sheltered.any() else "",
         "zdarzenie": (prim["type"] if prim else "-"),
         "zdarzenie_xy": f"{prim['xy'][0]:.0f};{prim['xy'][1]:.0f}" if (prim and prim["xy"] is not None) else "",
         "pole_aktywne_m2": round(ar.get("aktywne_m2", float("nan")), 0),
@@ -75,7 +84,7 @@ def _extended(res, evac) -> dict:
         "wyszli_cali": int((evac & (A.inj == 0)).sum()),
         "wyszli_ranni": int((evac & light).sum()),
         "nie_wyszli_ciezko_ranni": int((severe & ~evac).sum()),
-        "nie_wyszli_pozostali": int((~evac & ~severe).sum()),
+        "nie_wyszli_pozostali": int((~evac & ~severe & ~sheltered).sum()),
         "poszkodowani_razem": int((light | severe).sum()),
         "czas_ewakuacji_zdolnych_s": round(float(np.nanmax(A.t_exit)), 1) if evac.any() else "",
         "gapie_szczyt": int(max((r.get("gawkers", 0) for r in res.ts), default=0)),
@@ -178,7 +187,10 @@ def write_outputs(res, outdir: str, tag: str = "run") -> dict:
          "t_exit_s": A.t_exit[i], "t_fall_s": A.t_fall[i],
          "brama": res.exit_ids[A.exit_k[i]] if A.exit_k[i] >= 0 else "",
          "odl_od_zdarzenia_m": round(float(A.dist_event[i]), 1), "t_zauwazenia_s": A.t_notice[i],
-         "uraz": int(A.inj[i]), "dawka_Nspm": round(float(A.dose[i]), 0), "zmiany_bramy": int(A.n_switch[i])}
+         "uraz": int(A.inj[i]), "dawka_Nspm": round(float(A.dose[i]), 0), "zmiany_bramy": int(A.n_switch[i]),
+         "stan": int(A.state[i]), "t_schronienia_s": A.t_shelter[i],
+         "cel_bramy": res.exit_ids[A.target[i]] if A.target[i] >= 0 else "",
+         "ostatnia_zmiana_celu_s": A.last_switch_s[i] if np.isfinite(A.last_switch_s[i]) else ""}
         for i in range(A.n)])
     svd = start_vs_distance(res)
     if svd:
@@ -205,7 +217,7 @@ def plot_curve(res, path):
     ax.plot(t, [r["moving"] for r in ts], label="w ruchu")
     ax.plot(t, [r["idle"] for r in ts], label="stoją")
     ax.plot(t, [r["fallen"] for r in ts], label="leżący", color="crimson")
-    for key, lab, col in (("unaware", "nieświadomi", "gray"), ("gawkers", "gapie", "tab:purple"),
+    for key, lab, col in (("sheltered", "w schronieniu", "teal"), ("unaware", "nieświadomi", "gray"), ("gawkers", "gapie", "tab:purple"),
                           ("injured_light", "lekko ranni", "orange"), ("injured_severe", "ciężko ranni", "k")):
         v = [r.get(key, 0) for r in ts]
         if max(v, default=0) > 0:

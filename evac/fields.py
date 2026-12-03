@@ -147,6 +147,19 @@ class Nav:
         iy = np.clip(((y - self.y0) / self.cs).astype(int), 0, self.ny - 1)
         return self.D[:, iy, ix].astype(np.float64)
 
+    def reachable_at(self, x, y):
+        """Osiągalność bramy w bieżącym komponencie, bez wypełnienia zza płotu.
+
+        Koszty i gradienty przy ścianach są interpolowane z sąsiednich komórek;
+        nie oznacza to, że istnieje przejście między odciętymi częściami mapy.
+        """
+        ix = np.clip(((x - self.x0) / self.cs).astype(int), 0, self.nx - 1)
+        iy = np.clip(((y - self.y0) / self.cs).astype(int), 0, self.ny - 1)
+        if not hasattr(self, "_nearest_walk"):
+            self._nearest_walk = ndimage.distance_transform_edt(~self.walk, return_distances=False, return_indices=True)
+        near = self._nearest_walk
+        return np.isfinite(self.D_raw[:, near[0, iy, ix], near[1, iy, ix]])
+
 
 class Smoke:
     """Dym jako pole stężenia na grubej siatce (dyfuzja). To jedyne miejsce, gdzie używamy siatki
@@ -209,7 +222,7 @@ class SmokeAdv:
     """Dym - model rozszerzony: adwekcja (wiatr, schemat pod prąd) + dyfuzja + zanik, źródła zmienne w czasie,
     blokowanie przez budynki i bryły (płot przepuszcza). Stężenie znormalizowane: 1 = `full_conc`."""
 
-    def __init__(self, scene, cfg, sources, wf=None, rng=None):
+    def __init__(self, scene, cfg, sources, wf=None, rng=None, weather=None, fire_effects=True, wind_factor=1.0):
         hz = cfg.hazard
         h = float(cfg.grid.smoke_cell_m)
         self.h = h
@@ -235,11 +248,16 @@ class SmokeAdv:
         self.growth = float(hz.growth_s or 0.0)
         self.burnout = None if hz.burnout_s is None else float(hz.burnout_s)
         self.rng = rng or np.random.default_rng(0)
+        self.weather = weather if weather is not None and weather.enabled else None
+        self.fire_effects = fire_effects
+        self.wind_factor = wind_factor
         w = hz.wind
         ang = self.rng.uniform(0, 2 * np.pi) if bool(w.random_dir) else np.deg2rad(float(w.to_deg))
         self.wind0 = float(w.speed_mps) * np.array([np.cos(ang), np.sin(ang)])
+        if self.weather is None:
+            self.wind0 *= self.wind_factor
         self.wind = self.wind0.copy()
-        self.gust_sd = float(w.gust_sd_mps)
+        self.gust_sd = float(w.gust_sd_mps) * (self.wind_factor if self.weather is None else 1.0)
         self.sources = []      # (j, i, t_start, skala)
         for s in sources:
             self.sources.append((int((s["xy"][1] - self.y0) / h), int((s["xy"][0] - self.x0) / h),
@@ -252,15 +270,19 @@ class SmokeAdv:
             return 0.0
         if self.burnout is not None and age > self.burnout:
             return 0.0
+        if self.weather is not None and self.fire_effects:
+            age *= self.weather.fire_factor
         return 1.0 if self.growth <= 0 else min(1.0, (age / self.growth) ** 2)
 
     def step(self, dt: float, tau: float | None = None):
         if tau is not None:
             self.t = tau
-        if self.gust_sd > 0:      # porywy: błądzenie losowe z powrotem do wiatru średniego
+        if self.weather is not None:
+            self.wind = self.weather.wind.vector.copy() * self.wind_factor
+        elif self.gust_sd > 0:      # porywy: błądzenie losowe z powrotem do wiatru średniego
             self.wind += -0.2 * (self.wind - self.wind0) * dt + self.gust_sd * np.sqrt(dt) * self.rng.normal(size=2)
         ux, uy = self.wind
-        dt_max = min(0.2 * self.h ** 2 / max(self.D, 1e-9), 0.4 * self.h / max(abs(ux) + abs(uy), 1e-9))
+        dt_max = 0.8 / max(4 * self.D / self.h ** 2 + (abs(ux) + abs(uy)) / self.h + self.decay, 1e-9)
         nsub = max(1, int(np.ceil(dt / dt_max)))
         s = dt / nsub
         m, h = self.mask, self.h
@@ -270,6 +292,8 @@ class SmokeAdv:
             c = self.c
             for j, i, t0, scale in self.sources:
                 q = self.rate * scale * self._src_factor(self.t - t0) * s
+                if self.weather is not None and self.fire_effects:
+                    q *= self.weather.smoke_factor
                 if q > 0:
                     c[max(0, j - 1): j + 2, max(0, i - 1): i + 2] += q * m[max(0, j - 1): j + 2, max(0, i - 1): i + 2]
             dc = np.zeros_like(c)

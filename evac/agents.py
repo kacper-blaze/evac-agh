@@ -7,7 +7,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 # stany agenta
-IDLE, MOVING, EVACUATED, FALLEN = 0, 1, 2, 3
+IDLE, MOVING, EVACUATED, FALLEN, SHELTERED = 0, 1, 2, 3, 4
 # typy zachowania
 T_NORMAL, T_IGNORER, T_PANICKER, T_GAWKER = 0, 1, 2, 3
 # świadomość (alarm etapowy)
@@ -70,12 +70,23 @@ class Agents:
     mate: np.ndarray = None     # int32: po kogo idzie (-1 = nikt)
     t_return: np.ndarray = None # kiedy zaczął wracać
     redirected: np.ndarray = None  # bool: przekierowany przez służby
+    t_shelter: np.ndarray = None
+    last_choice_s: np.ndarray = None
+    last_switch_s: np.ndarray = None
+    choice_x: np.ndarray = None
+    choice_y: np.ndarray = None
 
     def __post_init__(self):
         n = self.n
         z = lambda dt=float: np.zeros(n, dtype=dt)   # noqa: E731
         if self.axe is None:
             self.axe, self.aye = z(), z()
+        if self.t_shelter is None:
+            self.t_shelter = np.full(n, np.nan)
+        if self.last_choice_s is None:
+            self.last_choice_s = np.full(n, np.nan)
+            self.last_switch_s = np.full(n, -np.inf)
+            self.choice_x, self.choice_y = self.x.copy(), self.y.copy()
         if self.aw is None:
             self.aw = z(np.int8)
             self.t_notice = np.full(n, np.nan)
@@ -98,14 +109,65 @@ def _truncnorm(rng, mean, sd, lo, hi, n):
     return np.clip(rng.normal(mean, sd, n), lo, hi)
 
 
+def _remove_initial_overlaps(x, y, radius, free, rng):
+    """Rozmieść pozostałe kolizje w wolnym miejscu, zachowując bliskość skupisk.
+
+    Samo rozpychanie nie wystarcza w ciasnych przejściach: ściana może blokować
+    oba proponowane przesunięcia. Indeks komórek pozwala sprawdzać już zajęte
+    miejsca bez kosztownego budowania drzewa po każdej przeniesionej osobie.
+    """
+    cell = 2 * float(radius.max()) + 0.03
+    occupied = {}
+    ftree = cKDTree(free)
+
+    def key(px, py):
+        return int(np.floor(px / cell)), int(np.floor(py / cell))
+
+    def fits(px, py, r):
+        cx, cy = key(px, py)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in occupied.get((cx + dx, cy + dy), ()):
+                    if (px - x[j]) ** 2 + (py - y[j]) ** 2 < (r + radius[j] + 0.03) ** 2:
+                        return False
+        return True
+
+    for i in rng.permutation(len(x)):
+        if not fits(x[i], y[i], radius[i]):
+            _, nearest = ftree.query([x[i], y[i]], k=min(1024, len(free)))
+            nearby = free[np.atleast_1d(nearest)]
+            fallback = free[rng.integers(len(free), size=2048)]
+            for px, py in np.vstack((nearby, fallback)):
+                if fits(px, py, radius[i]):
+                    x[i], y[i] = px, py
+                    break
+            else:
+                raise RuntimeError("Brak miejsca na początkowe rozmieszczenie ludzi z parasolami; zmniejsz liczebność.")
+        occupied.setdefault(key(x[i], y[i]), []).append(i)
+
+
 def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | None = None,
-                  rng2: np.random.Generator | None = None) -> Agents:
+                  rng2: np.random.Generator | None = None, weather=None, crowds=()) -> Agents:
     """reach - maska komórek, z których da się dojść do otwartej bramy (None = bez ograniczenia).
     rng2 - osobny strumień losowy dla modułów rozszerzonych (nie zaburza losowania dotychczasowego)."""
     ac = cfg.agents
     N = int(ac.count)
     r = rng.uniform(ac.radius_m[0], ac.radius_m[1], N)
-    free = scene.free_points(wf, float(ac.min_wall_dist_m), rng=rng, mask=reach)
+    if weather is not None:
+        r += weather.rain * float(weather.cfg.rain.radius_add_m)
+    wet = weather is not None and weather.rain > 0
+    clearance = max(float(ac.min_wall_dist_m), float(r.max()) + 0.1) if wet else float(ac.min_wall_dist_m)
+    free = scene.free_points(wf, clearance, rng=rng, mask=reach)
+    spawn_mask = scene.inside
+    roof_area = 0.0
+    if wet:
+        spawn_mask = scene.inside | weather.cover_mask
+        under = weather.cover_mask & (wf.walk > 0) & (wf.d >= max(float(ac.min_wall_dist_m), float(r.max()) + 0.1))
+        if reach is not None:
+            under &= reach
+        j, i = np.nonzero(under)
+        roof_area = len(j) * scene.cw ** 2
+        free = np.vstack((free, np.column_stack((scene.xs[i], scene.ys[j]))))
     if len(free) == 0:
         raise RuntimeError("Brak wolnych punktów w obrysie - sprawdź mapę (czy jest otwarta brama?).")
     rng2 = rng2 or np.random.default_rng(0)
@@ -132,7 +194,7 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
     centers = free[rng.integers(0, len(free), n_groups)]
     # skupiska startowe przy grillach (i ławkach): część grup zaczyna w pobliżu
     cl = getattr(ac, "clusters", None)
-    if cl is not None and float(cl.share) > 0:
+    if cl is not None and float(cl.share) > 0 and not wet:
         attr = [np.asarray(g["xy"], dtype=float) for g in scene.grills]
         wts = [1.0] * len(attr)
         if float(cl.benches_weight) > 0 and scene.benches:
@@ -148,6 +210,39 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
                 a_i = rng2.choice(len(attr), len(pick), p=wts / wts.sum())
                 cand = attr[a_i] + rng2.normal(0.0, float(cl.sigma_m), (len(pick), 2))
                 centers[pick] = free[ftree.query(cand)[1]]   # dociągnięcie do najbliższego wolnego punktu
+    if wet:
+        shelter = weather.shelter_points(free)
+        if len(shelter):
+            wrng = np.random.default_rng([int(cfg.seed), 213])
+            pick = np.flatnonzero(wrng.random(n_groups) < weather.rain * float(weather.cfg.rain.initial_shelter_share))
+            wrng.shuffle(pick)
+            covered = weather.covered(shelter[:, 0], shelter[:, 1])
+            roof = shelter[covered]
+            nearby = shelter[~covered]
+            # Nadmiar osób pozostaje w pobliżu wejść; nie wciskamy całego tłumu
+            # pod dach o powierzchni kilku metrów kwadratowych.
+            capacity = int(roof_area * float(weather.cfg.rain.initial_max_density_os_m2))
+            sizes_ = np.bincount(gid, minlength=n_groups)
+            fit = np.cumsum(sizes_[pick]) <= capacity
+            if len(roof):
+                inside = pick[fit]
+                centers[inside] = roof[wrng.integers(len(roof), size=len(inside))]
+            else:
+                fit[:] = False
+            if len(nearby):
+                outside = pick[~fit]
+                capacity_near = int(len(nearby) * scene.cw ** 2 * float(weather.cfg.rain.initial_max_density_os_m2))
+                outside = outside[np.cumsum(sizes_[outside]) <= capacity_near]
+                centers[outside] = nearby[wrng.integers(len(nearby), size=len(outside))]
+    if crowds:
+        crng = np.random.default_rng([int(cfg.seed), 215])
+        ftree = cKDTree(free)
+        for crowd in crowds:
+            pick = np.flatnonzero(crng.random(n_groups) < crowd["share"])
+            ang = crng.uniform(0, 2 * np.pi, len(pick))
+            rad = crowd["radius"] * np.sqrt(crng.random(len(pick)))
+            cand = crowd["xy"] + np.column_stack((rad * np.cos(ang), rad * np.sin(ang)))
+            centers[pick] = free[ftree.query(cand)[1]]
     x = centers[gid, 0].copy()
     y = centers[gid, 1].copy()
     grouped = np.zeros(N, dtype=bool)
@@ -168,7 +263,7 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
         good = (iy >= 0) & (iy < scene.ny) & (ix >= 0) & (ix < scene.nx)
         iyc = np.clip(iy, 0, scene.ny - 1)
         ixc = np.clip(ix, 0, scene.nx - 1)
-        good = good & (wf.walk[iyc, ixc] > 0) & scene.inside[iyc, ixc] & (wf.d[iyc, ixc] >= r + 0.1)
+        good = good & (wf.walk[iyc, ixc] > 0) & spawn_mask[iyc, ixc] & (wf.d[iyc, ixc] >= r + 0.1)
         return good if reach is None else good & reach[iyc, ixc]
 
     bad = ~ok_cells(x, y)
@@ -178,7 +273,7 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
         x[idx], y[idx] = pts[:, 0], pts[:, 1]
     for _ in range(80):
         tree = cKDTree(np.column_stack((x, y)))
-        pairs = tree.query_pairs(r=0.8, output_type="ndarray")
+        pairs = tree.query_pairs(r=max(0.8, 2 * r.max() + 0.03) if wet else 0.8, output_type="ndarray")
         if len(pairs) == 0:
             break
         i, j = pairs[:, 0], pairs[:, 1]
@@ -207,6 +302,9 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
         good = ok_cells(nx_, ny_)
         x = np.where(good, nx_, x)
         y = np.where(good, ny_, y)
+
+    if wet:
+        _remove_initial_overlaps(x, y, r, free, np.random.default_rng([int(cfg.seed), 217]))
 
     # --- typy zachowania ---
     bc = cfg.behaviour
@@ -239,6 +337,8 @@ def create_agents(scene, wf, cfg, rng: np.random.Generator, reach: np.ndarray | 
     K = len(scene.exits)
     kn = dict(vars(cfg.exits.choice.knowledge))
     prob = np.array([float(kn.get(e.id, kn.get("default", 1.0))) for e in scene.exits])
+    if weather is not None:
+        prob *= weather.knowledge_factor
     A.knows = rng2.random((N, K)) < prob[None, :]
     A.gate_pen = np.zeros((N, K), dtype=np.float32)
     A.returner = grouped & (rng2.random(N) < float(bc.group_return.share))

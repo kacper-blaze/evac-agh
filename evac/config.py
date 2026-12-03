@@ -23,6 +23,40 @@ DEFAULTS: dict[str, Any] = {
         "remont_czwartek": {"exits": {"closed": ["W2", "W4", "W6", "Z1", "Z2"]}},
     },
     "event_presets": {},         # nazwane zestawy zdarzeń: {huk: [{type: bang, ...}]}; wybór: --event huk
+    "map_name": None,
+    "map_presets": {
+        "plot_gora": "mapa_ms_1_plot_gora.json",
+        "plot_dol": "mapa_ms_2_plot_dol.json",
+        "oba_ploty": "mapa_ms_3_oba_ploty.json",
+        "bez_plotow": "mapa_ms_4_bez_plotow.json",
+    },
+    "weather_name": None,
+    "weather": {
+        "enabled": False,             # False zachowuje dotychczasowe hazard.wind
+        "wind": {"speed_mps": 0.0, "to_deg": 0.0, "random_dir": False, "gust_sd_mps": 0.0,
+                 "schedule": [], "direction_sd_deg": 0.0, "direction_tau_s": 60.0},
+        "rain": {"intensity": 0.0, "speed_factor": 0.8, "radius_add_m": 0.08,
+                 "reaction_delay_s": 4.0, "shelter_exit_delay_s": 6.0,
+                 "initial_shelter_share": 0.65, "shelter_radius_m": 6.0, "initial_max_density_os_m2": 2.0,
+                 "fire_growth_factor": 0.55, "smoke_factor": 0.6},
+        "darkness": {"level": 0.0, "visibility_factor": 0.35, "speed_factor": 0.75,
+                     "knowledge_factor": 0.5},
+        "fire": {"wind_growth_per_mps": 0.15, "r0_m": 1.0, "spread_mps": 0.04,
+                 "wind_stretch_per_mps": 0.75, "zone_cost": 80.0, "push_mps2": 2.5},
+    },
+    "weather_presets": {
+        "bez_wiatru": {"wind": {"speed_mps": 0.0}},
+        "wiatr": {"wind": {"speed_mps": 1.5, "to_deg": 0.0}},
+        "zmiana_wiatru": {"wind": {"speed_mps": 1.5, "to_deg": 0.0,
+                                   "schedule": [{"t_s": 120.0, "to_deg": 90.0}]}},
+        "wiatr_zmienny": {"wind": {"speed_mps": 1.5, "to_deg": 0.0,
+                                   "direction_sd_deg": 25.0, "direction_tau_s": 60.0}},
+        "deszcz": {"rain": {"intensity": 1.0}},
+        "ciemnosc": {"darkness": {"level": 1.0}},
+        "deszcz_i_wiatr": {"rain": {"intensity": 1.0}, "wind": {"speed_mps": 1.5}},
+    },
+    "gas": {"diffusion_m2s": 0.4, "decay_per_s": 0.005, "source_rate": 1.0,
+            "growth_s": 0.0, "burnout_s": None, "wind_factor": 0.45},  # abstrakcyjna chmura przy ziemi
     "map_options": {
         "reachability": True,            # agenci tylko tam, skąd da się dojść do otwartej bramy
         "use_tunnels": True,             # korytarze przejść przez budynek ("tunele" z mapy / dodatków)
@@ -165,6 +199,10 @@ DEFAULTS: dict[str, Any] = {
             "rationality_gamma": 1.5,    # waga informacji o kolejce = (1-p)^gamma (stopniowo, zamiast progu)
             "rationality_min": 0.15,     # ...ale nie mniej niż tyle: nawet spanikowany w końcu rezygnuje z zatkanej bramy
             "width_bonus_m": 0.0,        # szersza brama jest atrakcyjniejsza: koszt -= bonus * ln(szerokość / 1 m)
+            "adaptive": {"enabled": False, "information": "shared", "review_s": 6.0,
+                         "cooldown_s": 15.0, "min_gain_s": 8.0, "min_gain_fraction": 0.15,
+                         "preference_cap_s": 4.0, "flow_window_s": 10.0,
+                         "min_capacity_factor": 0.25, "progress_mps": 0.15},
         },
     },
     "injury": {
@@ -231,10 +269,11 @@ def as_dict(x) -> dict:
 
 
 def load_config(path: str | None = None, overrides: dict | None = None, sets: list[str] | None = None,
-                variant: str | None = None, event: str | None = None):
+                variant: str | None = None, event: str | None = None, weather: str | None = None,
+                map_name: str | None = None):
     """Zwraca (cfg_namespace, cfg_dict).
 
-    Kolejność nakładania: wartości domyślne < plik YAML < wariant (`variants:`) < overrides (linia poleceń) < --set.
+    Kolejność: domyślne < YAML < wariant < mapa / zdarzenie / pogoda < overrides < --set.
     """
     user = {}
     if path:
@@ -247,12 +286,25 @@ def load_config(path: str | None = None, overrides: dict | None = None, sets: li
             raise KeyError(f"Nieznany wariant '{variant}'. Dostępne: {', '.join(cfg['variants'])}")
         cfg = _merge(cfg, cfg["variants"][variant] or {})
         cfg["variant"] = variant
+    map_name = map_name or cfg.get("map_name")
+    if map_name:
+        if map_name not in cfg["map_presets"]:
+            raise KeyError(f"Nieznana mapa '{map_name}'. Dostępne: {', '.join(cfg['map_presets'])}")
+        cfg["map"] = cfg["map_presets"][map_name]
+        cfg["map_name"] = map_name
     if event:
         if event not in cfg["event_presets"]:
             raise KeyError(f"Nieznany zestaw zdarzeń '{event}'. Dostępne: {', '.join(cfg['event_presets']) or '-'}")
         cfg["events"] = copy.deepcopy(cfg["event_presets"][event])
         cfg["event_name"] = event
     cfg.setdefault("event_name", None)
+    weather = weather or cfg.get("weather_name")
+    if weather:
+        if weather not in cfg["weather_presets"]:
+            raise KeyError(f"Nieznana pogoda '{weather}'. Dostępne: {', '.join(cfg['weather_presets'])}")
+        cfg["weather"] = _merge(cfg["weather"], cfg["weather_presets"][weather] or {})
+        cfg["weather"]["enabled"] = True
+        cfg["weather_name"] = weather
     if overrides:
         cfg = _merge(cfg, overrides)
     for s in sets or []:

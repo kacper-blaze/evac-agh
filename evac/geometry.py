@@ -260,6 +260,7 @@ class Scene:
                     n = -n
                 self.tunnels.append(np.array([e.a, e.b, e.b + depth * n, e.a + depth * n]))
                 owner[e.id] = len(self.tunnels) - 1
+        self.covered_tunnels = [self.tunnels[ti] for eid, ti in owner.items() if eid in self.covered_exits]
         for eid, ti in owner.items():
             e = self.exits[self.exit_index[eid]]
             quad = self.tunnels[ti]

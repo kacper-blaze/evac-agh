@@ -113,7 +113,7 @@ def step_loop(x, y, vx, vy, r, m, state, mode, v0eff, target, wx, wy, cx, cy, co
         head[c] = -1
     for i in range(n):
         nxt[i] = -1
-        if state[i] == 2:
+        if state[i] == 2 or state[i] == 4:
             continue
         ci = int((x[i] - gox) / gcs)
         cj = int((y[i] - goy) / gcs)
@@ -128,7 +128,7 @@ def step_loop(x, y, vx, vy, r, m, state, mode, v0eff, target, wx, wy, cx, cy, co
         fy[i] = 0.0
         pn[i] = 0.0
         s = state[i]
-        if s == 2 or s == 3:
+        if s == 2 or s == 3 or s == 4:
             continue
         xi = x[i]
         yi = y[i]
@@ -266,7 +266,7 @@ def step_loop(x, y, vx, vy, r, m, state, mode, v0eff, target, wx, wy, cx, cy, co
     # --- całkowanie, wyjścia, urazy
     for i in range(n):
         s = state[i]
-        if s == 2 or s == 3:
+        if s == 2 or s == 3 or s == 4:
             continue
         vxn = vx[i] + fx[i] / m[i] * dt
         vyn = vy[i] + fy[i] / m[i] * dt
@@ -347,7 +347,7 @@ def step_numpy(x, y, vx, vy, r, m, state, mode, v0eff, target, wx, wy, cx, cy, c
     n = len(x)
     tau, A, B, kk, kappa, wA, wB, vcap, cfree, pthr, hold, inj, gap, cn, gcap = P[:15]
     K = len(e_ax)
-    act = np.flatnonzero(state != 2)
+    act = np.flatnonzero((state != 2) & (state != 4))
     mov = np.flatnonzero((state == 0) | (state == 1))
     fx[:] = 0.0
     fy[:] = 0.0

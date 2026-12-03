@@ -60,6 +60,10 @@ def notice(sim, idx, tau):
     tm = t_dec + pp
     pan = typ == T_PANICKER
     tm[pan] = tau + rng.uniform(*_span(bc.panic_delay_s), int(pan.sum()))
+    if sim.weather.enabled:
+        delay = sim.weather.reaction_delay(A.x[idx], A.y[idx])
+        tm += delay
+        t_dec += delay
     t_dec[pan] = tau
     A.p[idx[pan]] = np.maximum(A.p[idx[pan]], sim.PANICKER_P)
     ign = typ == T_IGNORER
@@ -68,7 +72,7 @@ def notice(sim, idx, tau):
     # gapie: tylko ci, którzy zauważyli zdarzenie z bliska, i tylko przy zdarzeniach "do oglądania"
     gk = bc.gawkers
     d = np.hypot(A.x[idx] - ev.origin[0], A.y[idx] - ev.origin[1])
-    gaw = (typ == T_GAWKER) & ev.watchable & (d <= float(gk.max_dist_m))
+    gaw = (typ == T_GAWKER) & ev.watchable & (not sim.shelter_mode) & (d <= float(gk.max_dist_m) * sim.weather.visibility_factor)
     if gaw.any():
         g = idx[gaw]
         tm[gaw] = np.inf
@@ -91,7 +95,7 @@ def notice(sim, idx, tau):
         go = g[ok]
         A.wx[go], A.wy[go] = tx[ok], ty[ok]
         A.mode[go] = 1
-        A.v0eff[go] = 0.8 * A.v0[go]
+        A.v0eff[go] = 0.8 * A.v0[go] * sim.weather.speed_factor
     A.tmove[idx] = tm
     A.t_decide[idx] = t_dec
 
@@ -106,11 +110,11 @@ def step(sim, tau, dt):
         sim.t_global = None
     if len(un):
         m = np.zeros(len(un), dtype=bool)
-        if tau >= ev.t0:                                    # fala informacji
+        if tau >= ev.t0 and not ev.pa_failure:              # fala informacji / komunikacji
             R = float(al.info_speed_mps) * (tau - ev.t0)
             wave = A.dist_event[un] <= R
             if al.wave_range_m is not None:
-                wave &= A.dist_event[un] <= float(al.wave_range_m)
+                wave &= A.dist_event[un] <= float(al.wave_range_m) * sim.weather.visibility_factor
             m |= wave
         if glob:                                            # komunikat globalny
             m[:] = True

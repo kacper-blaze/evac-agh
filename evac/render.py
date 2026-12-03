@@ -61,17 +61,24 @@ def render_video(res, path: str, fps: int = 10, max_frames: int | None = None, d
         t = ax.text(e.center[0] + 2.5 * e.n[0], e.center[1] + 2.5 * e.n[1], e.id, fontsize=9, weight="bold",
                     ha="center", va="center", zorder=6)
         gate_txt.append(t)
-    from matplotlib.patches import Circle
+    from matplotlib.patches import Circle, Ellipse
     ev = res.events_obj
     zone_art = []
     for e in (ev.all if ev is not None else []):
-        mk = {"fire": "*", "bang": "X", "package": "P"}[e["type"]]
+        mk = {"fire": "*", "bang": "X", "package": "P", "explosion": "X", "gas": "D",
+              "collapse": "s", "crowd": "o"}[e["type"]]
         ax.plot([e["xy"][0]], [e["xy"][1]], marker=mk, ms=14, color="#d9480f", mec="k", mew=0.6, zorder=6)
         ax.text(e["xy"][0], e["xy"][1] + 3, e["label"], color="#d9480f", fontsize=8, ha="center", zorder=6)
-        if e["type"] == "package":
+        if e["type"] in ("package", "explosion", "collapse"):
             c = Circle(e["xy"], 0.0, fc=(0.85, 0.1, 0.1, 0.12), ec="#c92a2a", lw=1.5, ls="--", zorder=4)
             ax.add_patch(c)
             zone_art.append(c)
+    fire_art = []
+    if ev is not None and res.cfg.weather.enabled and res.cfg.hazard.enabled:
+        for fire in ev.fires:
+            patch = Ellipse(fire["xy"], 0, 0, fc=(1, 0.3, 0, 0.2), ec="#e8590c", zorder=4)
+            ax.add_patch(patch)
+            fire_art.append(patch)
 
     # agenci: kolor wg paniki; przewróceni = czarne X; stojący = jaśniejsze
     cmap = plt.get_cmap("RdYlGn_r")
@@ -85,9 +92,12 @@ def render_video(res, path: str, fps: int = 10, max_frames: int | None = None, d
                           linewidths=1.0)
     inj_art = ax.scatter([], [], s=sizes.mean() * 1.6, facecolors="none", edgecolors="#e8590c", zorder=6.6,
                          linewidths=1.0)
+    shelter_art = ax.scatter([], [], s=sizes.mean(), c="teal", zorder=5.5, linewidths=0)
     staged = str(res.cfg.alarm.mode) == "staged"
     from matplotlib.lines import Line2D
     handles = [Line2D([], [], marker="x", color="k", ls="", label="leży")]
+    if ev is not None and ev.storms:
+        handles.append(Line2D([], [], marker="o", color="teal", ls="", label="w schronieniu"))
     if staged:
         handles.append(Line2D([], [], marker="o", color="#9aa0a6", ls="", label="nieświadomy"))
     if (A.typ == 3).any() or A.returner.any():
@@ -104,17 +114,20 @@ def render_video(res, path: str, fps: int = 10, max_frames: int | None = None, d
     cb = fig.colorbar(sm, ax=ax, fraction=0.025, pad=0.01)
     cb.set_label("poziom paniki")
     var = f", wariant: {res.cfg.variant}" if res.cfg.variant else ""
+    ax.set_title("", loc="left")
     ax.set_title(f"Ewakuacja Miasteczka Studenckiego AGH - N={A.n}{var}, SFM (Helbing 2000)")
 
     def update(i):
         f = frames[i]
-        act = f["state"] != 2
+        act = (f["state"] != 2) & (f["state"] != 4)
         xy = np.column_stack((f["x"], f["y"]))
         xy[~act] = np.nan
         sc_art.set_offsets(xy)
         sc_art.set_array(f["p"].astype(float) / 255.0)
         fl = f["state"] == 3
         fall_art.set_offsets(np.column_stack((f["x"][fl], f["y"][fl])) if fl.any() else np.empty((0, 2)))
+        sheltered = f["state"] == 4
+        shelter_art.set_offsets(_pts(f, sheltered))
         if smoke_im is not None and "smoke" in f:
             smoke_im.set_data(f["smoke"])
         for k, ln in enumerate(gate_lines):
@@ -122,6 +135,18 @@ def render_video(res, path: str, fps: int = 10, max_frames: int | None = None, d
         n_ev = int((f["state"] == 2).sum())
         txt = (f"t = {f['t']:+.0f} s od {'zdarzenia' if staged else 'alarmu'}\newakuowani: {n_ev}/{A.n}\n"
                f"w ruchu: {int((f['state'] == 1).sum())}   leżący: {int(fl.sum())}")
+        if ev is not None and ev.storms:
+            txt += f"\nw schronieniu: {int(sheltered.sum())}"
+        if res.cfg.weather.enabled:
+            wx, wy = f.get("wind", (0, 0))
+            txt += f"\npogoda: {res.cfg.weather_name or 'własna'}, wiatr ({wx:.1f}, {wy:.1f}) m/s"
+        for patch in fire_art:
+            patch.set_visible(False)
+        for patch, zone in zip(fire_art, f.get("fire_zones", [])):
+            patch.set_visible(True)
+            patch.center = zone["xy"]
+            patch.width, patch.height = 2 * zone["major"], 2 * zone["R"]
+            patch.angle = np.degrees(np.arctan2(zone["direction"][1], zone["direction"][0]))
         if "aw" in f:
             un = (f["aw"] == 0) & (f["state"] == 0) & staged & (f["t"] >= 0)
             gk = f["gawk"] & (f["state"] == 0)
@@ -160,8 +185,8 @@ def render_video(res, path: str, fps: int = 10, max_frames: int | None = None, d
     print(f"Renderowanie: {total_frames} klatek (raport co {progress_every})", flush=True)
     if ffmpeg and imageio_ffmpeg is not None:
         out = path
-        dynamic = ([smoke_im] if smoke_im is not None else []) + gate_lines + zone_art \
-            + [sc_art, fall_art, unaw_art, gawk_art, inj_art, info]
+        dynamic = ([smoke_im] if smoke_im is not None else []) + gate_lines + zone_art + fire_art \
+            + [sc_art, fall_art, unaw_art, gawk_art, inj_art, shelter_art, info]
         dynamic_ids = {id(artist) for artist in dynamic}
         foreground = [artist for artist in ax.get_children()
                       if id(artist) not in dynamic_ids and artist.get_visible() and artist.get_zorder() > 5]

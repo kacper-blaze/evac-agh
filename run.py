@@ -44,7 +44,8 @@ def build_cfg(args):
     if args.party is not None:
         over.setdefault("agents", {})["party_phase_s"] = args.party
     return load_config(args.scenario, over, args.set, variant=getattr(args, "variant", None),
-                       event=getattr(args, "event", None))
+                       event=getattr(args, "event", None), weather=getattr(args, "weather", None),
+                       map_name=getattr(args, "map_name", None))
 
 
 def make_tag(cfg):
@@ -52,6 +53,10 @@ def make_tag(cfg):
     parts = [f"N{cfg.agents.count}", cfg.variant if cfg.variant else f"closed-{closed}"]
     if cfg.event_name:
         parts.append(str(cfg.event_name))
+    if cfg.map_name:
+        parts.append(str(cfg.map_name))
+    if cfg.weather.enabled:
+        parts.append(str(cfg.weather_name or "pogoda-wlasna"))
     return "_".join(parts + [f"s{cfg.seed}"])
 
 
@@ -63,6 +68,8 @@ def main(argv=None):
     ap.add_argument("--closed", nargs="*", help="bramy zamknięte od początku, np. Z1 Z2")
     ap.add_argument("--variant", help="wariant mapy: normalny | remont | czwartek | remont_czwartek (lub własny z YAML)")
     ap.add_argument("--event", help="zestaw zdarzeń z event_presets w YAML, np. pozar | huk | pakunek")
+    ap.add_argument("--weather", help="pogoda z weather_presets, np. bez_wiatru | zmiana_wiatru | deszcz | ciemnosc")
+    ap.add_argument("--map", dest="map_name", help="mapa z map_presets: plot_gora | plot_dol | oba_ploty | bez_plotow")
     ap.add_argument("--tmax", type=float, help="maks. czas od alarmu [s]")
     ap.add_argument("--party", type=float, help="czas fazy imprezy przed alarmem [s]")
     ap.add_argument("--set", action="append", default=[], help="nadpisanie: klucz.podklucz=wartosc")
@@ -82,6 +89,8 @@ def main(argv=None):
               flush=True)
 
     print(f"Mapa: {map_path}\nN={cfg.agents.count}  zamknięte: {cfg.exits.closed or '-'}  seed={cfg.seed}")
+    if cfg.weather.enabled:
+        print(f"Pogoda: {cfg.weather_name or 'własna'}, deszcz={cfg.weather.rain.intensity}, ciemność={cfg.weather.darkness.level}")
     sim = Simulation(cfg, map_path, backend=args.backend, progress=progress,
                      record=bool(cfg.output.video) and not args.no_video)
     print(f"Backend fizyki: {sim.phys.backend}")

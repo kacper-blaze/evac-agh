@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Seria przebiegów: warianty mapy x liczba osób x ziarna (x zdarzenia) -> tabele porównawcze.
+"""Seria: geometrie map x konfiguracje bram x zdarzenia x pogody x liczba osób x ziarna.
 
   python run_matrix.py scenarios/etap2.yaml --n 3000 6000 10000 --workers 4
   python run_matrix.py scenarios/etap2.yaml --n 3000 --variants normalny remont --events pozar huk --seeds 1 2 3
+  python run_matrix.py scenarios/etap2.yaml --n 3000 --events pozar huk --weathers bez_wiatru deszcz --seeds 1 2 3
   python run_matrix.py scenarios/juwenalia.yaml --gates wszystkie_otwarte Z1_zamknieta      # stary tryb (stara mapa)
 
 Wyniki w results/:
@@ -24,7 +25,8 @@ GATE_SCENARIOS = {"wszystkie_otwarte": [], "Z1_zamknieta": ["Z1"], "Z2_zamknieta
 VARIANTS = ["normalny", "remont", "czwartek", "remont_czwartek"]
 METRICS = ["odsetek_ewakuowanych_%", "T50_s", "T90_s", "czas_ewakuacji_zdolnych_s", "wyszli_cali", "wyszli_ranni",
            "nie_wyszli_ciezko_ranni", "nie_wyszli_pozostali", "przewroceni_choc_raz", "max_cisnienie_Npm",
-           "max_szczyt_przeplywu_os_m_s", "gapie_szczyt", "zmienili_brame_%", "korelacja_ruszenie_odleglosc"]
+           "max_szczyt_przeplywu_os_m_s", "gapie_szczyt", "zmienili_brame_%", "korelacja_ruszenie_odleglosc",
+           "w_schronieniu", "czas_dotarcia_do_schronienia_s"]
 
 
 def auto_seeds(n, base=1):
@@ -33,24 +35,39 @@ def auto_seeds(n, base=1):
 
 
 def one(job):
+    import yaml
+
     from evac.render import render_video
     from evac.sim import Simulation
     from evac.stats import write_outputs
     from run import build_cfg, make_tag, resolve_map
-    scen, n, name, closed, variant, event, seed, outdir, backend, video, sets = job
+    scen, n, name, closed, variant, event, weather, map_name, seed, outdir, backend, video, sets = job
     a = argparse.Namespace(scenario=scen, n=n, seed=seed, closed=closed, tmax=None, party=None, set=sets,
-                           variant=variant, event=event)
-    cfg, _ = build_cfg(a)
-    tag = make_tag(cfg) if variant else f"N{n}_{name}_s{seed}"
-    sim = Simulation(cfg, resolve_map(cfg, scen), backend=backend, record=video)
+                           variant=variant, event=event, weather=weather, map_name=map_name)
+    cfg, raw = build_cfg(a)
+    tag = make_tag(cfg) if variant else f"{make_tag(cfg)}_{name}"
+    with open(os.path.join(outdir, tag + "_config.yaml"), "w", encoding="utf-8") as f:
+        yaml.safe_dump(raw, f, allow_unicode=True, sort_keys=False)
+    print(f"   start: {tag}; zamknięte: {','.join(cfg.exits.closed) or '-'}", flush=True)
+    last_progress = -30.0
+
+    def progress(tau, evacuated, moving, fallen, wall):
+        nonlocal last_progress
+        if wall - last_progress >= 30.0:
+            print(f"   [{tag}] t={tau:.1f}s; wyszło={evacuated}/{n}; "
+                  f"w ruchu={moving}; leżący={fallen}; obliczenia={wall:.0f}s", flush=True)
+            last_progress = wall
+
+    sim = Simulation(cfg, resolve_map(cfg, scen), backend=backend, record=video, progress=progress)
     res = sim.run()
     out = write_outputs(res, outdir, tag)
     if video:
+        print(f"   [{tag}] renderowanie filmu", flush=True)
         render_video(
             res, os.path.join(outdir, tag + ".mp4"), fps=int(cfg.output.fps),
             progress_every=int(cfg.output.render_progress_every),
         )
-    row = {"scenariusz_bram": name, "zestaw_zdarzen": event or "-", **out["summary"]}
+    row = {"scenariusz_bram": name, "zestaw_zdarzen": cfg.event_name or "-", **out["summary"]}
     print(f"   gotowe: {tag}  ({res.wall_time_s:.0f} s)", flush=True)
     return row
 
@@ -67,10 +84,11 @@ def aggregate(rows):
     from scipy.stats import t as student
     groups = {}
     for r in rows:
-        groups.setdefault((r["scenariusz_bram"], r["zestaw_zdarzen"], r["N"]), []).append(r)
+        groups.setdefault((r.get("mapa", "-"), r["scenariusz_bram"], r["zestaw_zdarzen"],
+                           r.get("pogoda", "-"), r["N"]), []).append(r)
     out = []
-    for (name, event, n), rs in groups.items():
-        row = {"wariant": name, "zdarzenia": event, "N": n, "ziaren": len(rs)}
+    for (map_name, name, event, weather, n), rs in groups.items():
+        row = {"mapa": map_name, "wariant": name, "zdarzenia": event, "pogoda": weather, "N": n, "ziaren": len(rs)}
         for m in METRICS:
             v = np.array([_num(r.get(m)) for r in rs])
             v = v[~np.isnan(v)]
@@ -90,14 +108,14 @@ def write_md(path, agg):
             ("nie_wyszli_ciezko_ranni", "nie wyszli (ciężko ranni)"), ("nie_wyszli_pozostali", "zostali (sprawni)"),
             ("max_szczyt_przeplywu_os_m_s", "szczyt przepływu [os/(m·s)]")]
     with open(path, "w", encoding="utf-8") as f:
-        f.write("| wariant | zdarzenia | N | ziaren | " + " | ".join(c[1] for c in cols) + " |\n")
-        f.write("|" + "---|" * (4 + len(cols)) + "\n")
+        f.write("| mapa | wariant | zdarzenia | pogoda | N | ziaren | " + " | ".join(c[1] for c in cols) + " |\n")
+        f.write("|" + "---|" * (6 + len(cols)) + "\n")
         for r in agg:
             cells = []
             for key, _ in cols:
                 ci = r.get(key + "_ci95", "")
                 cells.append(f"{r[key]}" + (f" ± {ci}" if ci != "" else ""))
-            f.write(f"| {r['wariant']} | {r['zdarzenia']} | {r['N']} | {r['ziaren']} | " + " | ".join(cells) + " |\n")
+            f.write(f"| {r['mapa']} | {r['wariant']} | {r['zdarzenia']} | {r['pogoda']} | {r['N']} | {r['ziaren']} | " + " | ".join(cells) + " |\n")
         f.write("\nŚrednia ± połowa 95% przedziału ufności po ziarnach. Parametry modelu są ilustracyjne (niekalibrowane).\n")
 
 
@@ -109,6 +127,8 @@ def main():
     ap.add_argument("--gates", nargs="+", default=None, choices=list(GATE_SCENARIOS),
                     help="stary tryb: konfiguracje bram zamiast wariantów")
     ap.add_argument("--events", nargs="+", default=[None], help="zestawy zdarzeń z event_presets (np. pozar huk pakunek)")
+    ap.add_argument("--weathers", nargs="+", default=[None], help="niezależne pogody z weather_presets")
+    ap.add_argument("--maps", nargs="+", default=[None], help="niezależne mapy z map_presets (np. plot_gora plot_dol oba_ploty bez_plotow)")
     ap.add_argument("--seeds", type=int, nargs="+", default=None, help="lista ziaren (domyślnie zależna od N)")
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--out", default=os.path.join(HERE, "results"))
@@ -127,9 +147,12 @@ def main():
         seeds = a.seeds or auto_seeds(n)
         for name, closed, variant in combos:
             for event in a.events:
-                for i, s in enumerate(seeds):
-                    video = a.video or (a.video_first and i == 0)
-                    jobs.append((a.scenario, n, name, closed, variant, event, s, a.out, a.backend, video, a.set))
+                for weather in a.weathers:
+                    for map_name in a.maps:
+                        for i, s in enumerate(seeds):
+                            video = a.video or (a.video_first and i == 0)
+                            jobs.append((a.scenario, n, name, closed, variant, event, weather, map_name,
+                                         s, a.out, a.backend, video, a.set))
     print(f"Przebiegów: {len(jobs)}", flush=True)
     if a.workers > 1:
         with ProcessPoolExecutor(a.workers) as ex:

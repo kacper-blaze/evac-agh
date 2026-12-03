@@ -27,7 +27,8 @@ def step(sim, tau, dt):
     # 6,2 kN przez 15 s, 1,1 kN przez 4-6 min), a nie z chwilowego piku kontaktu sztywnych sprężyn
     tau_p = float(ic.pressure_tau_s)
     a = 1.0 if tau_p <= 0 else 1.0 - np.exp(-dt / tau_p)
-    A.pressure_s += a * (np.where(st == 2, 0.0, A.pressure) - A.pressure_s)
+    active = (st != 2) & (st != 4)
+    A.pressure_s += a * (np.where(active, A.pressure, 0.0) - A.pressure_s)
     cap = float(ic.pressure_cap_Npm)
     ps = np.minimum(A.pressure_s, cap) if cap > 0 else A.pressure_s
     A.dose[standing] += np.maximum(ps[standing] - thr, 0.0) * dt
@@ -47,10 +48,10 @@ def step(sim, tau, dt):
     # --- poziomy urazu
     # lekki uraz = obciążenie złamań żeber utrzymane (wygładzone ciśnienie >= próg); ciężki = dawka zgniecenia (Hopkins)
     rib = float(ic.rib_fracture_Npm)
-    light = (((A.pressure_s >= rib) & (st != 2)) if rib > 0 else (A.dose >= float(ic.dose_light_Nspm))) & (A.inj < INJ_LIGHT)
+    light = ((A.pressure_s >= rib) if rib > 0 else (A.dose >= float(ic.dose_light_Nspm))) & active & (A.inj < INJ_LIGHT)
     A.inj[light] = INJ_LIGHT
     sim.t_inj[light & np.isnan(sim.t_inj)] = tau
-    severe = (A.dose >= float(ic.dose_severe_Nspm)) & (A.inj < INJ_SEVERE) & (st != 2)
+    severe = (A.dose >= float(ic.dose_severe_Nspm)) & (A.inj < INJ_SEVERE) & active
     A.inj[severe] = INJ_SEVERE
     coll = severe & standing                     # osunięcie się ciężko rannego stojącego
     A.state[coll] = FALLEN

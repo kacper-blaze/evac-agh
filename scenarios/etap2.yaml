@@ -9,6 +9,7 @@ map: mapa_ms_3_oba_ploty.json                # mapa zespołu - można podmienia�
 map_extras: mapa_dodatki.json    # tunele W1-W3, ławki, PRZYKŁADOWE grille i drzewa
 seed: 42
 variant: normalny              # normalny | remont | czwartek | remont_czwartek  (--variant)
+weather_name: wiatr_zmienny     # niezależnie od zdarzenia; --weather deszcz / ciemnosc / zmiana_wiatru
 
 map_options:
   gate_frame_depth_m: 0.8        # futryny: korytarz 0,8 m za bramami bez tunelu (W4-W6, Z1, Z2)
@@ -39,6 +40,7 @@ behaviour:
 exits:
   choice:
     mode: softmax
+    adaptive: {enabled: true}             # okresowa ocena czasu dojścia i kolejki; wspólna informacja o bramach
     temperature_m: 12.0
     knowledge: {default: 0.95}              # jednakowa znajomość wszystkich bram
     width_bonus_m: 20.0                     # (założenie) mocniej ogranicza wybór wąskiego Z1 (1,2 m)
@@ -58,7 +60,6 @@ injury:
 
 hazard:
   model: advection
-  wind: {speed_mps: 0.8, to_deg: 0, random_dir: true, gust_sd_mps: 0.1}   # kierunek losowany z ziarna
   growth_s: 60
   decay_per_s: 0.02              # (założenie) dym unosi się do góry - czas przebywania przy ziemi ok. 50 s
 
@@ -70,7 +71,12 @@ event_presets:
   huk:      [{type: bang, t_s: 0, at: random, panic_peak: 0.7, scale_m: 40}]
   pakunek:  [{type: package, t_s: 0, at: random, r0_m: 8, growth_mps: 0.25, r_max_m: 40}]
   burza:    [{type: storm, t_s: 0, hurry: 1.25, shelter_bonus_m: 30}]   # wszyscy szukają schronienia
-  # po terminie (działają, ale nietestowane szerzej):
+  wybuch:   [{type: explosion, t_s: 0, at: grill, r0_m: 10, panic_peak: 0.9, scale_m: 40, casualties: 8, severe_share: 0.5}]
+  gaz:      [{type: gas, t_s: 0, at: random, source_scale: 1.0}]
+  konstrukcja: [{type: collapse, t_s: 0, at: random, r0_m: 6, casualties: 6, injury_radius_m: 10}]
+  tlum:     [{type: crowd, t_s: 0, at: random, share: 0.65, radius_m: 8}]  # umowne miejsce sceny; można podać xy
+  awaria_naglosnienia: [{type: fire, t_s: 0, at: grill}, {type: pa_failure, t_s: 0}]
+  zlozone:  [{type: fire, t_s: 0, at: grill}, {type: gate_block, t_s: 45, gate: W1}, {type: pa_failure, t_s: 0}]
   pozar_bez_naglosnienia: [{type: fire, t_s: 0, at: grill}, {type: pa_failure}]
   pozar_blokada_W1:       [{type: fire, t_s: 0, at: grill}, {type: gate_block, t_s: 45, gate: W1}]
   # stałe miejsce jak w etapie 1:  [{type: fire, t_s: 0, xy: [80, 219]}]

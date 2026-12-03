@@ -13,6 +13,7 @@ Zachowanie po alarmie:
 from __future__ import annotations
 
 import math
+import copy
 import time as _time
 from dataclasses import dataclass, field
 
@@ -22,12 +23,13 @@ from scipy.spatial import cKDTree
 from . import alarm as alarm_mod
 from . import choice as choice_mod
 from . import injury as injury_mod
-from .agents import (AW_FLEEING, AW_UNAWARE, EVACUATED, FALLEN, IDLE, INJ_LIGHT, INJ_SEVERE, MOVING, T_GAWKER,
+from .agents import (AW_FLEEING, AW_UNAWARE, EVACUATED, FALLEN, SHELTERED, IDLE, INJ_LIGHT, INJ_SEVERE, MOVING, T_GAWKER,
                      T_IGNORER, T_NORMAL, T_PANICKER, Agents, create_agents)
 from .engine import Physics
 from .events import Events
 from .fields import Nav, Smoke, SmokeAdv
 from .geometry import load_scene
+from .weather import Weather, zone_distance
 
 PANICKER_P = 0.8      # poziom paniki agentów panikujących od początku
 PANIC_SOURCE = 0.3    # od tego p agent "zaraża" innych
@@ -84,14 +86,19 @@ class Simulation:
         self.area = sc.area_report(self.wf, self.open)
         self.free_pts = sc.free_points(self.wf, 2.0, mask=self.reach)
         self.pending_log = []
+        self.weather = Weather(cfg, sc)
+        self.shelter_mode = False
         self.close_events = sorted(
             [(float(t), str(k)) for k, t in _as_dict(cfg.exits.close_at_s).items()])
         self.events = Events(self)
         self.smoke, self.smoke_start = self._make_smoke()
+        self.gas = self._make_gas()
         self.t_nav = -1e9
         self.nav = Nav(sc, self.wf, self.open, cfg)
         self.A = create_agents(sc, self.wf, cfg, self.rng, reach=self.reach,
-                               rng2=np.random.default_rng([int(cfg.seed), 5]))
+                               rng2=np.random.default_rng([int(cfg.seed), 5]),
+                               weather=self.weather, crowds=self.events.crowds)
+        self.A.vw *= self.weather.speed_factor
         self.phys = Physics(sc, cfg, self.A, self.wf, self.nav, self.open, backend=backend)
         if float(cfg.agents.party_phase_s) > 0:
             self.phys.e_open[:] = 0      # w fazie imprezy nikt nie wychodzi przez bramy
@@ -103,6 +110,7 @@ class Simulation:
         self.t_last_rec = -1e9
         self.t_last_ts = -1e9
         self.queue_pen = np.zeros(self.K)
+        self.gate_risk = np.zeros(self.K)
         self.res = Result(cfg=cfg, scene=sc, agents=self.A, exit_ids=self.exit_ids,
                           backend=self.phys.backend, party_s=float(cfg.agents.party_phase_s),
                           area=self.area, events_obj=self.events)
@@ -171,17 +179,48 @@ class Simulation:
     # --------------------------------------------------------------------- alarm
     def _make_smoke(self):
         cfg, ev = self.cfg, self.events
-        if not ev.fires:
+        if not ev.fires or not cfg.hazard.enabled:
             return None, 0.0
-        if str(cfg.hazard.model) == "advection":
+        if str(cfg.hazard.model) == "advection" or self.weather.enabled:
             src = [{"xy": f["xy"], "t": f["t"]} for f in ev.fires]
-            return SmokeAdv(self.scene, cfg, src, rng=np.random.default_rng([int(cfg.seed), 11])), -1e9
+            return SmokeAdv(self.scene, cfg, src, rng=np.random.default_rng([int(cfg.seed), 11]),
+                            weather=self.weather), -1e9
         sm = Smoke(self.scene, cfg)
         if not ev.legacy:
             ox, oy = ev.fires[0]["xy"]
             sm.src = (int((oy - sm.y0) / sm.h), int((ox - sm.x0) / sm.h))
             return sm, float(ev.fires[0]["t"])
         return sm, float(cfg.hazard.start_s)
+
+    def _make_gas(self):
+        if not self.events.clouds:
+            return None
+        cfg = copy.deepcopy(self.cfg)
+        for key in ("diffusion_m2s", "decay_per_s", "source_rate", "growth_s", "burnout_s"):
+            setattr(cfg.hazard, key, getattr(cfg.gas, key))
+        sources = [{"xy": e["xy"], "t": e["t"], "scale": e["scale"]} for e in self.events.clouds]
+        return SmokeAdv(self.scene, cfg, sources, weather=self.weather, fire_effects=False,
+                        wind_factor=float(cfg.gas.wind_factor), rng=np.random.default_rng([int(cfg.seed), 13]))
+
+    def destination_flags(self):
+        if not self.shelter_mode:
+            return self.open
+        return self.open * np.array([e.id in self.scene.covered_exits for e in self.scene.exits], dtype=np.int8)
+
+    def _shelter_arrivals(self, tau):
+        if not self.shelter_mode:
+            return
+        A = self.A
+        arrived = (A.state == MOVING) & self.weather.covered(A.x, A.y)
+        # Przechwyć także przekroczenie końca przejścia między krokami zachowania.
+        crossed = (A.state == EVACUATED) & np.isin(A.exit_k, np.flatnonzero(self.destination_flags()))
+        arrived |= crossed
+        A.state[arrived] = SHELTERED
+        A.t_shelter[arrived] = tau
+        A.t_exit[arrived] = np.nan
+        A.exit_k[arrived] = -1
+        A.vx[arrived] = A.vy[arrived] = A.v0eff[arrived] = 0.0
+        A.coh[arrived] = 0.0
 
     def notice(self, idx, tau):
         alarm_mod.notice(self, idx, tau)
@@ -199,6 +238,8 @@ class Simulation:
         A.tmove[:] = tau + self.rng.uniform(lo, hi, n)
         pan = A.typ == T_PANICKER
         A.tmove[pan] = tau + self.rng.uniform(plo, phi, int(pan.sum()))
+        if self.weather.enabled:
+            A.tmove += self.weather.reaction_delay(A.x, A.y)
         A.p[pan] = PANICKER_P
         A.tmove[A.typ == T_IGNORER] = np.inf
         self._ignore_ready = np.zeros(n, dtype=bool)
@@ -209,7 +250,7 @@ class Simulation:
     # ------------------------------------------------------------------- aktywacja
     def _activate(self, tau):
         A, bc = self.A, self.cfg.behaviour
-        alive = np.flatnonzero(A.state != EVACUATED)
+        alive = np.flatnonzero((A.state != EVACUATED) & (A.state != SHELTERED))
         # --- ignorujący: reguła większości sąsiadów
         ign_m = (A.typ == T_IGNORER) & (A.state == IDLE) & np.isinf(A.tmove)
         if self.staged:
@@ -274,7 +315,7 @@ class Simulation:
             A.t_return[i] = tau
             A.tmove[i] = np.inf
             A.mode[i] = 1
-            A.v0eff[i] = A.v0[i]
+            A.v0eff[i] = A.v0[i] * self.weather.speed_factor
             A.aw[i] = max(int(A.aw[i]), 2)
         return go[keep]
 
@@ -328,6 +369,14 @@ class Simulation:
         pen[self.open == 0] = 1e9
         self.queue_pen = pen
         self.nq = nq
+        self.gate_risk[:] = 0.0
+        for field in (self.smoke, self.gas):
+            if isinstance(field, SmokeAdv):
+                c = field.sample(self.centers[:, 0], self.centers[:, 1])
+                self.gate_risk += float(self.cfg.hazard.route_cost) * c
+                self.gate_risk += float(self.cfg.hazard.nogo_cost) * (c >= float(self.cfg.hazard.nogo_conc))
+        for z in self.active_zones(tau):
+            self.gate_risk += z["cost"] * (zone_distance(z, self.centers[:, 0], self.centers[:, 1]) <= 1)
 
     def _replan(self, idx, force=False, tau=0.0):
         if len(idx) == 0:
@@ -338,18 +387,19 @@ class Simulation:
         A, ec = self.A, self.cfg.exits
         cost = self.nav.cost_at(A.x[idx], A.y[idx])                 # (K, n)
         rational = (A.p[idx] < 0.6).astype(float)
-        total = cost + self.queue_pen[:, None] * rational[None, :]
-        closed = self.open == 0
+        total = cost + self.queue_pen[:, None] * rational[None, :] + self.gate_risk[:, None]
+        closed = self.destination_flags() == 0
         total[closed, :] = 1e12
         best = np.argmin(total, axis=0)
         cur = A.target[idx]
         have = cur >= 0
         cur_c = np.where(have, cur, 0)
         cur_cost = total[cur_c, np.arange(len(idx))]
-        cur_ok = have & (self.open[cur_c] == 1)
+        cur_ok = have & (self.destination_flags()[cur_c] == 1)
         hyst = float(ec.hysteresis)
         switch = (~cur_ok) | (total[best, np.arange(len(idx))] < hyst * cur_cost)
         newt = np.where(switch, best, cur)
+        A.n_switch[idx] += have & (newt != cur)
         A.target[idx] = newt
 
     # ------------------------------------------------------------- zamykanie bram
@@ -365,30 +415,41 @@ class Simulation:
 
     def close_gate(self, k, tau, label):
         self.open[k] = 0
-        self.wf = self.scene.wall_fields(self.open)
-        self.nav = Nav(self.scene, self.wf, self.open, self.cfg, extra_cost=self._extra_cost_fn(tau))
-        self.phys.set_fields(self.wf, self.nav, self.open)
+        self.refresh_fields(tau)
         self.res.events.append((tau, label))
         mv = np.flatnonzero(self.A.state == MOVING)
         self._update_queue_penalty(tau)
         self._replan(mv, force=True, tau=tau)
+
+    def refresh_fields(self, tau):
+        self.wf = self.scene.wall_fields(self.open)
+        self.nav = Nav(self.scene, self.wf, self.open, self.cfg, extra_cost=self._extra_cost_fn(tau))
+        self.phys.set_fields(self.wf, self.nav, self.open)
+        self.t_nav = tau
+
+    def active_zones(self, tau):
+        fires = self.events.fires if self.cfg.hazard.enabled else []
+        return self.events.active_zones(tau) + self.weather.fire_zones(fires, tau)
 
     # ------------------------------------------------ zagrożenia a trasy i siły
     def _extra_cost_fn(self, tau):
         """Dodatkowy koszt trasy: dym (omijanie, strefa nie do wejścia) i strefy wykluczenia. None = brak."""
         hz = self.cfg.hazard
         sm = self.smoke if (isinstance(self.smoke, SmokeAdv) and float(hz.route_cost) > 0 and tau >= 0) else None
-        zones = self.events.active_zones(tau)
-        if sm is None and not zones:
+        gas = self.gas if tau >= 0 else None
+        zones = self.active_zones(tau)
+        if sm is None and gas is None and not zones:
             return None
 
         def fn(XC, YC):
             out = np.zeros_like(XC)
-            if sm is not None:
-                c = sm.sample(XC, YC)
+            for field in (sm, gas):
+                if field is None:
+                    continue
+                c = field.sample(XC, YC)
                 out += float(hz.route_cost) * np.clip(c, 0.0, 1.0) + float(hz.nogo_cost) * (c >= float(hz.nogo_conc))
             for z in zones:
-                out += z["cost"] * (np.hypot(XC - z["xy"][0], YC - z["xy"][1]) <= z["R"])
+                out += z["cost"] * (zone_distance(z, XC, YC) <= 1)
             return out
         return fn
 
@@ -396,43 +457,52 @@ class Simulation:
         """Co `nav_update_s`: trasy z uwzględnieniem dymu/stref; co krok: przyspieszenie odpychające."""
         hz, A = self.cfg.hazard, self.A
         fn = self._extra_cost_fn(tau)
+        A.axe[:] = 0.0
+        A.aye[:] = 0.0
         if fn is None:
             return
         if tau - self.t_nav >= float(hz.nav_update_s):
             self.t_nav = tau
             self.nav = Nav(self.scene, self.wf, self.open, self.cfg, extra_cost=fn)
             self.phys.set_fields(self.wf, self.nav, self.open)
-        A.axe[:] = 0.0
-        A.aye[:] = 0.0
         mv = np.flatnonzero(A.state == MOVING)
         if len(mv) == 0:
             return
-        if isinstance(self.smoke, SmokeAdv) and float(hz.repulsion_mps2) > 0:
-            gx, gy = self.smoke.gradient(A.x[mv], A.y[mv])
+        for field in (self.smoke, self.gas):
+            if not isinstance(field, SmokeAdv) or float(hz.repulsion_mps2) <= 0:
+                continue
+            gx, gy = field.gradient(A.x[mv], A.y[mv])
             g = np.hypot(gx, gy)
             w = float(hz.repulsion_mps2) * np.clip(A.smoke[mv], 0.0, 1.0) / np.maximum(g, 1e-6) * (g > 1e-6)
             A.axe[mv] -= w * gx
             A.aye[mv] -= w * gy
-        for z in self.events.active_zones(tau):
+        for z in self.active_zones(tau):
             dx, dy = A.x[mv] - z["xy"][0], A.y[mv] - z["xy"][1]
             d = np.maximum(np.hypot(dx, dy), 1e-6)
-            w = z["push"] * np.clip((z["R"] + 1.0 - d) / 3.0, 0.0, 1.0) / d
+            w = z["push"] * np.clip((1.1 - zone_distance(z, A.x[mv], A.y[mv])) * z["R"] / 3, 0, 1) / d
             A.axe[mv] += w * dx
             A.aye[mv] += w * dy
 
     # ------------------------------------------------------- psychika i prędkość
     def _psychology(self, tau, dt):
         A, bc, hz = self.A, self.cfg.behaviour, self.cfg.hazard
-        alive = np.flatnonzero(A.state != EVACUATED)
+        alive = np.flatnonzero((A.state != EVACUATED) & (A.state != SHELTERED))
         if len(alive) == 0:
             return
         # dym
+        if self.gas is not None:
+            self.gas.step(dt, tau)
         if self.smoke is not None and tau >= self.smoke_start:
             if isinstance(self.smoke, SmokeAdv):
                 self.smoke.step(dt, tau)
             else:
                 self.smoke.step(dt)
             A.smoke[alive] = self.smoke.sample(A.x[alive], A.y[alive])
+        elif self.gas is not None:
+            A.smoke[alive] = 0.0
+        if self.gas is not None:
+            A.smoke[alive] += self.gas.sample(A.x[alive], A.y[alive])
+        if self.smoke is not None or self.gas is not None:
             A.p[alive] += float(hz.panic_rate_per_s) * A.smoke[alive] * dt / A.rho[alive] * (1 - A.p[alive])
         # zarażanie paniką
         ct = bc.contagion
@@ -465,7 +535,7 @@ class Simulation:
         if len(mv):
             base = A.v0[mv] * (1 - A.p[mv]) + float(bc.v_max_mps) * A.p[mv]
             slow = 1.0 - float(hz.slow_factor) * np.clip(A.smoke[mv], 0, 1)
-            A.v0eff[mv] = base * np.maximum(slow, 0.3) * self.hurry
+            A.v0eff[mv] = base * np.maximum(slow, 0.3) * self.hurry * self.weather.speed_factor
             ds = bc.density_speed
             if bool(ds.enabled):
                 # diagram fundamentalny (Weidmann): v(rho) = v0 * (1 - exp(-gamma * (1/rho - 1/rho_max)))
@@ -478,7 +548,7 @@ class Simulation:
                 A.v0eff[mv] *= np.where(A.inj[mv] == INJ_LIGHT, float(self.cfg.injury.light_speed_factor), 1.0)
         # spójność grup (słabnie z paniką)
         gc = bc.group_cohesion
-        live = (A.state != EVACUATED) & (A.state != FALLEN)
+        live = (A.state != EVACUATED) & (A.state != FALLEN) & (A.state != SHELTERED)
         w = live.astype(float)
         cnt = np.bincount(A.gid, weights=w, minlength=A.n_groups)
         sx = np.bincount(A.gid, weights=A.x * w, minlength=A.n_groups)
@@ -498,7 +568,7 @@ class Simulation:
         A.t_fall[new_down & np.isnan(A.t_fall)] = tau
         rec = self.cfg.injury.recover_s
         if rec is not None:
-            up = down & (tau - self.t_down >= float(rec))
+            up = down & (A.inj < INJ_SEVERE) & (tau - self.t_down >= float(rec))
             A.state[up] = MOVING
             A.press_t[up] = 0.0
             self.t_down[up] = np.nan
@@ -516,7 +586,7 @@ class Simulation:
             good = (wf.walk > 0) & (wf.d >= 0.45)
             _, ind = ndimage.distance_transform_edt(~good, return_indices=True)
             self._unstick_ind, self._unstick_wf = ind, wf
-        live = np.flatnonzero(A.state != EVACUATED)
+        live = np.flatnonzero((A.state != EVACUATED) & (A.state != SHELTERED))
         if not len(live):
             return
         ix = np.floor((A.x[live] - sc.x0) / sc.cw).astype(int)
@@ -542,6 +612,9 @@ class Simulation:
         row = {
             "t_s": tau,
             "evacuated": int((st == EVACUATED).sum()),
+            "sheltered": int((st == SHELTERED).sum()),
+            "wind_x_mps": float(self.weather.wind.vector[0]) if self.weather.enabled else 0.0,
+            "wind_y_mps": float(self.weather.wind.vector[1]) if self.weather.enabled else 0.0,
             "moving": int((st == MOVING).sum()),
             "idle": int((st == IDLE).sum()),
             "fallen": int((st == FALLEN).sum()),
@@ -550,13 +623,13 @@ class Simulation:
             "returning": int(A.returning.sum()),
             "injured_light": int((A.inj == INJ_LIGHT).sum()),
             "injured_severe": int((A.inj == INJ_SEVERE).sum()),
-            "mean_p": float(A.p[st != EVACUATED].mean()) if (st != EVACUATED).any() else 0.0,
+            "mean_p": float(A.p[(st != EVACUATED) & (st != SHELTERED)].mean()) if ((st != EVACUATED) & (st != SHELTERED)).any() else 0.0,
             "max_pressure_Npm": float((A.pressure_s if self.dose_mode else A.pressure)[(st == MOVING) | (st == IDLE)].max())
             if ((st == MOVING) | (st == IDLE)).any() else 0.0,          # wygładzone (EMA, pressure_tau_s)
             "max_pressure_raw_Npm": float(A.pressure[(st == MOVING) | (st == IDLE)].max())
             if ((st == MOVING) | (st == IDLE)).any() else 0.0,
         }
-        live = np.flatnonzero(st != EVACUATED)
+        live = np.flatnonzero((st != EVACUATED) & (st != SHELTERED))
         if len(live):
             tree = cKDTree(np.column_stack((A.x[live], A.y[live])))
             n2 = np.array(tree.query_ball_point(self.centers, r=2.0, return_length=True), dtype=float)
@@ -567,6 +640,7 @@ class Simulation:
         self.max_press = max(self.max_press, row["max_pressure_Npm"])
         for k, eid in enumerate(self.exit_ids):
             row[f"out_{eid}"] = int(((A.exit_k == k) & (st == EVACUATED)).sum())
+            row[f"heading_{eid}"] = int(((A.target == k) & (st == MOVING)).sum())
             row[f"dens2m_{eid}"] = float(dens[k])
         self.res.ts.append(row)
         if self.heat_on and len(live):
@@ -590,6 +664,10 @@ class Simulation:
         }
         if self.smoke is not None:
             fr["smoke"] = self.smoke.snapshot_u8()
+        if self.gas is not None:
+            fr["smoke"] = self.gas.snapshot_u8() if self.smoke is None else np.maximum(fr["smoke"], self.gas.snapshot_u8())
+        fr["fire_zones"] = self.weather.fire_zones(self.events.fires, tau) if self.cfg.hazard.enabled else []
+        fr["wind"] = self.weather.wind.vector.copy()
         self.res.frames.append(fr)
 
     # ----------------------------------------------------------------- uruchomienie
@@ -608,6 +686,8 @@ class Simulation:
         replan_dt = float(cfg.exits.replan_s)
         while True:
             # ---- część "wolna"
+            if self.weather.enabled:
+                self.weather.wind.step(tau, cdt)
             if tau >= 0 and not self.alarm_done:
                 self._alarm(tau)
             if self.alarm_done:
@@ -622,6 +702,7 @@ class Simulation:
                     self._return_step(tau)
                 self._psychology(tau, cdt)
                 self._hazard_update(tau)
+                self._shelter_arrivals(tau)
                 if tau - self.t_last_replan >= replan_dt:
                     self._update_queue_penalty(tau)
                     mv = np.flatnonzero(self.A.state == MOVING)

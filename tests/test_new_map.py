@@ -7,7 +7,7 @@ from scipy import ndimage
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from evac.agents import EVACUATED
+from evac.agents import EVACUATED, SHELTERED
 from evac.config import load_config
 from evac.geometry import load_scene
 from evac.sim import Simulation
@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCEN = os.path.join(HERE, "..", "scenarios", "etap2.yaml")
 MAP = os.path.join(HERE, "..", "scenarios", "mapa_ms.json")
 NORTH, SOUTH = (60.0, 150.0), (30.0, 40.0)
-VARIANTS = {"normalny": 8, "remont": 6, "czwartek": 6, "remont_czwartek": 4}
+VARIANTS = {"normalny": 8, "remont": 6, "czwartek": 5, "remont_czwartek": 3}
 
 
 def _scene(variant=None, over=None):
@@ -110,9 +110,10 @@ def test_staged_alarm_start_grows_with_distance():
 def test_storm_prefers_covered_passages():
     sim, res = _run("burza", n=400)
     A = res.agents
-    covered = [sim.scene.exit_index[g] for g in ("W1", "W2", "W3", "W4", "W5", "W6")]
-    assert (A.state == EVACUATED).mean() > 0.9
-    assert np.isin(A.exit_k[A.exit_k >= 0], covered).mean() > 0.8      # większość wybiera zadaszone przejścia (wyjścia W)
+    assert (A.state == SHELTERED).mean() > 0.9
+    assert not (A.state == EVACUATED).any()
+    assert np.isnan(A.t_exit).all()
+    assert sim.weather.covered(A.x[A.state == SHELTERED], A.y[A.state == SHELTERED]).all()
 
 
 def test_stewards_and_group_return():

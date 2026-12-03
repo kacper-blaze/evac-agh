@@ -32,6 +32,8 @@ python run.py scenarios\etap2.yaml --set hazard.origin_xy=[100,200] --set behavi
 | `--closed [BRAMA ...]` | Zamknij wskazane bramy od początku, np. `--closed Z1 Z2`. |
 | `--variant NAZWA` | Nałóż wariant z `variants:` w YAML. Wbudowane nazwy: `normalny`, `remont`, `czwartek`, `remont_czwartek`; można dodać własne. |
 | `--event NAZWA` | Wybierz zestaw zdarzeń z `event_presets:` w YAML; zastępuje listę `events:` scenariusza. |
+| `--weather NAZWA` | Wybierz niezależną pogodę z `weather_presets:`. |
+| `--map NAZWA` | Wybierz geometrię z `map_presets:`: `plot_gora`, `plot_dol`, `oba_ploty`, `bez_plotow`. |
 | `--tmax SEKUNDY` | Maksymalny czas symulacji od alarmu (`sim.t_max_s`). |
 | `--party SEKUNDY` | Długość fazy przed alarmem (`agents.party_phase_s`); `0` oznacza alarm od razu. |
 | `--set KLUCZ=YAML` | Nadpisz ustawienie. Można powtarzać argument; obsługuje ścieżki kropkowe, np. `--set behaviour.gawkers.share=0.1`. |
@@ -40,7 +42,7 @@ python run.py scenarios\etap2.yaml --set hazard.origin_xy=[100,200] --set behavi
 | `--backend {auto,numba,numpy}` | Wybór backendu obliczeń fizyki. `auto` korzysta z Numby, jeśli jest dostępna; inaczej NumPy. |
 | `--no-video` | Nie zapisuj ani nie renderuj wideo dla tego uruchomienia. |
 
-Kolejność nadpisywania: **wartości domyślne → YAML → wariant → argumenty
+Kolejność nadpisywania: **wartości domyślne → YAML → wariant → mapa / zdarzenie / pogoda → argumenty
 bezpośrednie (`--n`, `--closed` itd.) → `--set`**. Wartość po `--set` jest
 parsowana jako YAML, więc można podawać liczby, `true`/`false`, `null`, listy
 i tekst. Przykłady:
@@ -69,6 +71,8 @@ python run_matrix.py SCENARIUSZ [opcje]
 | `--variants NAZWA [NAZWA ...]` | Warianty mapy; domyślnie `normalny remont czwartek remont_czwartek`. |
 | `--gates NAZWA [NAZWA ...]` | Tryb starszej konfiguracji bram zamiast wariantów: `wszystkie_otwarte`, `Z1_zamknieta`, `Z2_zamknieta`, `Z1_i_Z2_zamkniete`. |
 | `--events NAZWA [NAZWA ...]` | Nazwy zestawów `event_presets`; domyślnie brak wymuszonego zestawu (`None`, czyli `events:` ze scenariusza). |
+| `--weathers NAZWA [NAZWA ...]` | Niezależne presety pogody; domyślnie pogoda ze scenariusza. |
+| `--maps NAZWA [NAZWA ...]` | Niezależne geometrie z `map_presets`; domyślnie mapa ze scenariusza. Użyj `--variants normalny`, by badać tylko cztery geometrie płotów. |
 | `--seeds LICZBA [LICZBA ...]` | Jawna lista ziaren. Bez niej dobierana jest liczba ziaren wg N: 10 dla N ≤ 3000, 5 dla N ≤ 6000, 3 dla większego N; pierwsze ziarno to 1. |
 | `--workers N` | Liczba procesów równoległych; domyślnie `1`. |
 | `--out KATALOG` | Katalog wyników; domyślnie `results` w projekcie. |
@@ -293,6 +297,17 @@ exits:
     rationality_gamma: 1.5
     rationality_min: 0.15
     width_bonus_m: 0.0
+    adaptive:
+      enabled: false             # etap2.yaml włącza true; wymaga mode: softmax
+      information: shared        # shared = wymiana informacji, visible = tylko widoczne kolejki
+      review_s: 6.0              # średni czas między indywidualnymi ocenami, rośnie przy panice
+      cooldown_s: 15.0           # minimalna przerwa między dobrowolnymi zmianami
+      min_gain_s: 8.0            # wymagane przewidywane skrócenie czasu wyjścia
+      min_gain_fraction: 0.15    # równocześnie co najmniej 15% poprawy
+      preference_cap_s: 4.0      # ograniczenie wpływu szerokości/naśladowania/premii schronienia
+      flow_window_s: 10.0        # okno obserwacji faktycznego wypływu
+      min_capacity_factor: 0.25  # dolny limit szacowanej przepustowości względem j_ref * szerokość
+      progress_mps: 0.15         # próg postępu wzdłuż trasy dla wykrywania utknięcia
 
 injury:
   enabled: true
@@ -364,6 +379,20 @@ output:
   `ID_bramy: sekundy_od_alarmu` dla zamknięcia w trakcie. `choice.mode`:
   `legacy` wybiera według starszej reguły, `softmax` włącza probabilistyczny
   wybór, wiedzę o bramach, naśladowanie i lokalne wykrywanie zatorów.
+  `choice.adaptive.enabled: true` dodaje regularną ocenę przewidywanego czasu
+  dojścia i kolejki (włączoną w etapie 2). Kolejność przyszłych przyjść wynika
+  z kosztu tras i bazowej prędkości z uwzględnieniem pogody oraz obrażeń.
+  Dla każdej bramy prognozowana jest obsługa w tempie os/s; przy obecnej kolejce
+  tempo jest ograniczane obserwowanym wypływem i `min_capacity_factor`.
+  Osoby za agentem nie wydłużają jego prognozy. Oceny są asynchroniczne,
+  zmiany obciążenia aktualizowane kolejno, a progi poprawy i przerwa między
+  zmianami ograniczają oscylacje. Zamknięcie bramy lub jej bezpośrednie zagrożenie
+  omija przerwę. Model nadal respektuje znajomość bram, pogodę, zagrożenia
+  i osiągalność przez płoty. `information: shared` zakłada wspólną informację
+  o kolejkach; `visible` udostępnia ją tylko w `see_dist_m` z uwzględnieniem ciemności.
+  CSV zawiera `wybor_adaptacyjny`, `informacja_o_bramach`, cele agentów
+  (`cel_bramy`, `ostatnia_zmiana_celu_s`) i szeregi `heading_ID` liczby idących
+  do poszczególnych bram. To prognoza heurystyczna, bez gwarancji optimum.
 - `injury.mode`: `legacy` oznacza starszą regułę przewróceń, `dose` dawkę
   urazu. Progi i dawki nie stanowią walidacji medycznej.
 - `barriers` dodaje przeszkody liniowe konfiguracyjnie, bez zmiany JSON mapy.
@@ -390,8 +419,12 @@ alarmu. Zdarzenie położeniowe przyjmuje `xy: [x,y]` albo `at`:
 | `bang` | `t_s`, lokalizacja, `label`, `panic_peak` (domyślnie 0.7), `scale_m` (40.0), `hear_radius_m` (brak = bez limitu słyszalności). |
 | `package` | `t_s`, lokalizacja, `label`, `r0_m` (8.0), `growth_mps` (0.25), `r_max_m` (40.0), `close_gates` (true), `zone_cost` (60.0), `push_mps2` (2.5). |
 | `gate_block` | `t_s`, `gate` (ID lub lista ID); blokuje wskazaną bramę w trakcie symulacji. |
-| `pa_failure` | Bez dodatkowych wymaganych pól; wyłącza komunikat globalny. |
-| `storm` | `t_s`, `label`, `hurry` (1.25), `shelter_bonus_m` (30.0), `panic` (0.15). |
+| `pa_failure` | `t_s` (0); od wskazanej chwili wyłącza komunikat globalny i falę informacji; pozostają lokalne bodźce i poczta pantoflowa. |
+| `storm` | `t_s`, `label`, `hurry` (1.25), `shelter_bonus_m` (30.0), `panic` (0.15). Kieruje wyłącznie do czynnych zadaszonych przejść, kończy ruchem do stanu `SHELTERED`. |
+| `explosion` | Parametry `bang` oraz stała strefa `r0_m` (8), `close_gates`, `zone_cost`, `push_mps2`; `casualties` (0), `injury_radius_m` (r0), `severe_share` (0.5). Abstrakcyjny model skutków. |
+| `gas` | Lokalizacja, `t_s`, `source_scale` (1.0); transport w sekcji `gas`. |
+| `collapse` | Stała strefa jak dla `explosion`, bez impulsu hukowego; koło o promieniu `r0_m` staje się fizyczną przeszkodą. Parametry poszkodowanych jak w `explosion`. |
+| `crowd` | `t_s: 0`, lokalizacja, `share` (0.65) grup w skupisku, `radius_m` (8.0). Zmienia warunki początkowe bez dymu i strefy zagrożenia. |
 
 Nieznany typ zdarzenia jest pomijany z ostrzeżeniem. Zestawy nazwane zapisuje
 się w `event_presets`, np.:
@@ -464,3 +497,95 @@ python scripts\bottleneck.py --help
 Wartości domyślne i kolejność nadpisywania znajdują się w
 `evac/config.py`; ustawienia konkretnego przebiegu mogą dodatkowo pochodzić
 z wybranego pliku scenariusza.
+
+## 9. Niezależna pogoda i geometria map
+
+Pogodę wybiera `--weather`, a serie `--weathers`. Wbudowane presety to
+`bez_wiatru`, `wiatr`, `zmiana_wiatru`, `wiatr_zmienny`, `deszcz`, `ciemnosc`,
+`deszcz_i_wiatr`. Można dopisać własne w `weather_presets`; preset zawiera
+wyłącznie pola sekcji `weather` i automatycznie ustawia `enabled: true`.
+Sekcja `weather_name` wybiera domyślny preset w scenariuszu.
+
+```yaml
+weather:
+  enabled: true
+  wind:
+    speed_mps: 1.5
+    to_deg: 0              # dokąd wieje: 0° wschód, 90° północ
+    random_dir: false     # losowy początkowy kierunek, osobny strumień ziarna
+    gust_sd_mps: 0.0      # losowe porywy wektora
+    schedule:
+      - {t_s: 120, to_deg: 90}   # bezwzględny czas od alarmu; można też zmienić speed_mps
+    direction_sd_deg: 0.0       # stacjonarne odchylenie błądzenia wokół średniej
+    direction_tau_s: 60.0       # czas powrotu do średniego kierunku
+  rain:
+    intensity: 0.0              # zakres [0,1]; poniżej skutki przy intensity=1
+    speed_factor: 0.8
+    radius_add_m: 0.08          # efektywny promień z parasolem
+    reaction_delay_s: 4.0
+    shelter_exit_delay_s: 6.0   # dodatkowe czekanie pod dachem
+    initial_shelter_share: 0.65 # odsetek grup w pobliżu dachów zamiast przy grillach
+    shelter_radius_m: 6.0
+    initial_max_density_os_m2: 2.0 # limit skupisk pod dachami i przy wejściach; reszta na terenie
+    fire_growth_factor: 0.55
+    smoke_factor: 0.6
+  darkness:
+    level: 0.0                 # zakres [0,1]; poniżej skutki przy level=1
+    visibility_factor: 0.35
+    speed_factor: 0.75
+    knowledge_factor: 0.5
+  fire:
+    wind_growth_per_mps: 0.15
+    r0_m: 1.0
+    spread_mps: 0.04
+    wind_stretch_per_mps: 0.75
+    zone_cost: 80.0
+    push_mps2: 2.5
+
+gas:
+  diffusion_m2s: 0.4
+  decay_per_s: 0.005
+  source_rate: 1.0
+  growth_s: 0.0
+  burnout_s: null              # czas emisji, niezależny od czasu palenia pożaru
+  wind_factor: 0.45
+```
+
+Deszcz i ciemność interpolują współczynniki między brakiem wpływu a podanymi
+wartościami; ich mnożniki prędkości mnożą się. Ciemność ogranicza widzenie
+bram, sąsiadów i zdarzenia, ale nie zasięg słyszenia huku ani komunikatu PA.
+Przy awarii PA informacja może zacząć się od lokalnego zauważenia dymu/strefy
+lub usłyszenia huku. Zmiana kosztu bezpiecznej trasy pozwala zmienić bramę
+bez czekania na przekroczenie czasu cierpliwości w zatorze.
+
+Strefa pożaru jest elipsą wydłużoną po zawietrznej. Współczynniki wzrostu
+łączą wiatr i deszcz. `weather.enabled: false` wyłącza te wpływy i pozostawia
+dotychczasowe `hazard.wind`. Chmura substancji to osobne pole 2D o mniejszej
+dyfuzji i wolniejszym zaniku, bez modelu pionowego, toksykologii ani chemii.
+
+Zadaszenie wynika z tuneli przypisanych do `map_options.covered_exits`.
+Dodatkowe poligony `zadaszenia: [{obrys: [[x,y], ...]}]` w JSON mapy mogą
+wpływać na początkowy rozkład i zwłokę w deszczu. Burza kieruje do zadaszonych
+przejść i po wejściu pod dach nadaje stan `SHELTERED = 4`; schronienia mają
+nieograniczoną pojemność w tym uproszczeniu. Brak czynnego zadaszonego
+przejścia powoduje czytelny błąd konfiguracji.
+
+`--map` / `--maps` wybiera `map_presets`: `plot_gora`, `plot_dol`, `oba_ploty`,
+`bez_plotow`. To geometrie niezależne od `--variant` / `--variants`, które
+zmieniają otwarcie bram. Serie tworzą pełny iloczyn wybranych geometrii,
+konfiguracji bram, zdarzeń, pogód, liczebności i ziaren. Bez nowych argumentów
+serie zachowują mapę i pogodę z YAML-a. CSV i agregacja rozdzielają `mapa`
+i `pogoda`; nazwy przebiegów uwzględniają wybrane presety. Wyniki burzy mają
+osobne `w_schronieniu`, `czas_dotarcia_do_schronienia_s` i `t_schronienia_s`
+agentów, niezależnie od statystyk opuszczenia terenu.
+
+Przy początkowym rozmieszczeniu w deszczu limit zagęszczenia obejmuje dachy
+i ich sąsiedztwo. Pozostali zaczynają w pozostałej części terenu. Nierozwiązane
+kolizje ciał po rozpychaniu usuwa ponowne rozmieszczenie w najbliższym wolnym
+miejscu, z zachowaniem odstępu dla parasoli.
+
+Nowe współczynniki i rozkłady poszkodowanych są ilustracyjne. Liczba
+poszkodowanych jest ograniczona liczbą osób obecnych w zadanym promieniu;
+ich generowanie wyłącza `injury.enabled: false`. Przy zawaleniu osoby
+w komórkach nowej przeszkody przenosi standardowy mechanizm `unstick`
+do najbliższej wolnej komórki.

@@ -12,12 +12,20 @@ pip install -r requirements.txt
 python run.py scenarios/etap2.yaml                              # pożar od grilla, wariant normalny
 python run.py scenarios/etap2.yaml --variant remont_czwartek    # zamknięte W2, W4, Z1, Z2
 python run.py scenarios/etap2.yaml --event huk --seed 7         # inne zdarzenie i miejsce (pozar | huk | pakunek | burza)
+python run.py scenarios/etap2.yaml --event pozar --weather deszcz
+python run.py scenarios/etap2.yaml --map bez_plotow --event gaz --weather zmiana_wiatru
 python run.py scenarios/etap2.yaml --set stewards.enabled=true  # służby porządkowe przy bramach
 python run.py scenarios/etap2.yaml --set behaviour.group_return.share=0.15   # wracanie po znajomych
 python run.py scenarios/etap2.yaml --n 6000 --no-video          # sama statystyka
 
 # seria: 4 warianty x liczebności x ziarna -> results/matrix.csv + matrix_summary.csv/.md (średnia ± 95% CI)
 python run_matrix.py scenarios/etap2.yaml --n 3000 6000 10000 --workers 4 --video-first
+
+# plan czynnikowy: 4 konfiguracje bram × zdarzenie × pogoda × ziarno
+python run_matrix.py scenarios/etap2.yaml --n 3000 --events pozar huk gaz --weathers bez_wiatru deszcz ciemnosc zmiana_wiatru --seeds 1 2 3
+
+# zamiast zmiany konfiguracji bram: 4 geometrie płotów, przy normalnym otwarciu bram
+python run_matrix.py scenarios/etap2.yaml --maps plot_gora plot_dol oba_ploty bez_plotow --variants normalny --events pozar huk --weathers bez_wiatru deszcz --n 3000 --seeds 1 2 3
 
 # etap 1 (stara mapa, stare zachowanie) - działa bez zmian
 python run.py scenarios/juwenalia.yaml
@@ -35,6 +43,7 @@ Wyniki w `results/`: `*_summary.csv`, `*_gates.csv`, `*_timeseries.csv`, `*_agen
 | `evac/engine.py` | fizyka SFM: jądro pętlowe (Numba) i wariant NumPy |
 | `evac/sim.py` | pętla główna |
 | `evac/events.py` | zdarzenia: pożar, huk, pakunek, burza, blokada bramy, awaria nagłośnienia |
+| `evac/weather.py` | niezależna pogoda: harmonogram / błądzenie wiatru, deszcz, ciemność, strefa pożaru |
 | `evac/alarm.py` | alarm etapowy (nieświadomy → zauważył → zdecydował → ucieka) i gapie |
 | `evac/choice.py` | wybór wyjścia: softmax, znajomość bram, naśladowanie, lokalny zator |
 | `evac/injury.py` | obrażenia stopniowane (dawka urazu) |
@@ -58,12 +67,61 @@ Każdy nowy moduł ma przełącznik w YAML-u, a wartości domyślne w `evac/conf
 `scenarios/etap2.yaml` włącza wszystko naraz; pojedyncze moduły można wyłączać przez `--set`, np.
 `--set alarm.mode=legacy --set behaviour.density_speed.enabled=false`.
 
+## Pogoda i zdarzenia
+
+`--weather` wybiera `weather_presets`, niezależnie od `--event`. Wbudowane pogody:
+`bez_wiatru`, `wiatr`, `zmiana_wiatru` (zwrot z kierunku wschodniego na północny w 120 s),
+`wiatr_zmienny` (powolne błądzenie wokół średniej), `deszcz`, `ciemnosc`, `deszcz_i_wiatr`.
+Wartości domyślne bez YAML-a mają `weather.enabled: false` i korzystają ze starego `hazard.wind`.
+Scenariusz etapu 2 domyślnie wybiera `wiatr_zmienny`.
+
+Wiatr przenosi dym i wydłuża strefę pożaru po **zawietrznej**, czyli tam, dokąd niesie dym.
+Zmiana zagrożenia może zmienić wybór bramy także przed wykryciem zatoru.
+Deszcz zmniejsza wzrost pożaru i emisję dymu, spowalnia ludzi, zwiększa ich efektywny promień
+oraz opóźnia reakcję (silniej pod dachem). Początkowe skupiska przesuwają się od grilli w pobliże
+zadaszonych przejść. Ciemność zmniejsza prędkość, widoczność i początkową znajomość bram.
+
+Zestawy zdarzeń w `scenarios/etap2.yaml`: `pozar`, `huk`, `pakunek`, `wybuch`, `gaz`,
+`konstrukcja`, `tlum`, `burza`, `awaria_naglosnienia`, `zlozone` oraz dotychczasowe
+`pozar_bez_naglosnienia` i `pozar_blokada_W1`.
+Wybuch oznacza abstrakcyjną strefę wykluczenia, impuls paniki i zadaną liczbę poszkodowanych.
+Chmura substancji ma osobne pole transportu z wolniejszym zanikiem i słabszym unoszeniem przez wiatr.
+Przewrócona konstrukcja fizycznie blokuje fragment siatki. `tlum` zmienia rozmieszczenie początkowe
+bez zewnętrznego zagrożenia; miejsce sceny można wskazać przez `xy`.
+
+Burza kieruje ludzi pod zadaszone przejścia, gdzie otrzymują stan `SHELTERED` i przestają się poruszać.
+Wyniki rozdzielają `w_schronieniu` od `ewakuowani`, a CSV agentów zapisuje `t_schronienia_s`.
+Przejścia są uproszczonymi schronieniami bez limitu pojemności. Burza wymaga co najmniej jednego
+otwartego zadaszonego przejścia. Wszystkie nowe współczynniki są ilustracyjne i wymagają kalibracji.
+
+Serie mają osobne kolumny mapy i pogody; agregacja i nazwy plików rozdzielają kombinacje czynników.
+Szczegóły konfiguracji: `USTAWIENIA_I_PARAMETRY.md`.
+
+## Ponowny wybór wyjścia przy zatorach
+
+Etap 2 włącza `exits.choice.adaptive.enabled: true`. Agenci porównują przewidywany czas
+dojścia i obsługi kolejki, uwzględniając osoby już idące do danej bramy oraz jej przepustowość.
+Wracają do tej oceny także wtedy, gdy sami jeszcze nie utknęli. Osoba blisko początku kolejki
+nie dostaje kary za tłum stojący za nią. Decyzje są rozłożone w czasie, a po każdej zmianie
+prognoza obciążenia jest aktualizowana przed decyzją następnej osoby.
+
+Domyślnie potrzeba co najmniej 8 s i 15% przewidywanej oszczędności, a między zmianami
+mija przynajmniej 15 s. Zamknięcie bramy lub bezpośrednie zagrożenie pozwala zareagować wcześniej.
+Sprawdzana jest znajomość bramy i jej rzeczywista osiągalność, także na mapach podzielonych płotami.
+Wykrywanie utknięcia ocenia postęp w kierunku wyjścia, więc ruch w miejscu nie zeruje czekania.
+
+W tym wariancie zakładamy wymianę informacji o kolejkach (`information: shared`). Wariant
+`visible` ogranicza tę informację do widocznych bram. Ustawienie
+`--set exits.choice.adaptive.enabled=false` przywraca poprzednią regułę wyboru.
+Parametry prognozy i decyzji są ilustracyjne, wymagają kalibracji.
+
 ## Testy
 ```
 python tests/test_regression.py     # stare ustawienia + to samo ziarno = wyniki identyczne z kodem sprzed zmian
 python tests/test_new_map.py        # płot szczelny, 4 warianty, nikt w odciętej części, zdarzenia, alarm etapowy
 python tests/test_backends.py       # zgodność jądra pętlowego i NumPy
 python tests/test_map_geometry.py   # stara mapa
+python -m pytest -q tests/test_weather_events.py   # pogoda, nowe zdarzenia, niezależność czynników
 ```
 
 ## Backend fizyki
