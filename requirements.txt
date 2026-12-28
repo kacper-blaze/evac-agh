@@ -2,6 +2,7 @@ numpy>=1.24
 scipy>=1.10
 matplotlib>=3.7
 pyyaml>=6
+opencv-python-headless>=4.8   # wideo (nie instalować obok innego pakietu opencv-*)
 numba>=0.58      # zalecane (szybsze jądro); bez niej działa wariant NumPy
 imageio-ffmpeg    # opcjonalnie, jeśli w systemie nie ma ffmpeg
 shapely           # opcjonalnie: tylko scripts/make_extras.py (i mapa_ms.py zespołu)

@@ -195,6 +195,8 @@ DEFAULTS: dict[str, Any] = {
         "dir": "results",
         "video": True,
         "fps": 10,
+        "interpolate": 2,                # ile klatek wideo na jedną zapisaną (płynniejszy ruch, to samo tempo); 1 = bez interpolacji
+        "video_height": 1080,            # wysokość wideo w pikselach (proporcje 16:9)
         "render_progress_every": 100,
         "trajectory": True,
         "heatmap": False,                # mapa maks. gęstości i ciśnienia (PNG)

@@ -325,6 +325,8 @@ output:
   dir: results
   video: true
   fps: 20
+  interpolate: 2
+  video_height: 1080
   render_progress_every: 100
   trajectory: true
   heatmap: false
@@ -378,6 +380,11 @@ output:
 - `injury.mode`: `legacy` oznacza starszą regułę przewróceń, `dose` dawkę
   urazu. Progi i dawki nie stanowią walidacji medycznej.
 - `barriers` dodaje przeszkody liniowe konfiguracyjnie, bez zmiany JSON mapy.
+- `output.interpolate` to liczba klatek wideo na jedną zapisaną: przy 2 między
+  zapisane klatki trafia jedna pośrednia (płynniejszy ruch), a plik ma
+  `fps * interpolate` klatek/s, więc tempo filmu się nie zmienia. Wartość 1 daje
+  najszybsze renderowanie. `output.video_height` to wysokość wideo w pikselach
+  (proporcje 16:9). Wideo wymaga pakietu `opencv-python-headless`.
 - `output.video`, `fps`, `render_progress_every`, `trajectory`, `heatmap`,
   `underlay` sterują zapisem i wizualizacją. `render_progress_every` określa,
   co ile wyrenderowanych klatek wypisywać postęp i czas; można go zmienić np.

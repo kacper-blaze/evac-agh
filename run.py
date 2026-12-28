@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from evac.config import load_config  # noqa: E402
-from evac.render import render_video  # noqa: E402
+from evac.render import render_video, require_cv2  # noqa: E402
 from evac.sim import Simulation  # noqa: E402
 from evac.stats import write_outputs  # noqa: E402
 
@@ -100,6 +100,9 @@ def main(argv=None):
     cfg, _ = build_cfg(args)
     tag = args.tag or make_tag(cfg)
     base_outdir = args.out or os.path.join(HERE, cfg.output.dir)
+    video = bool(cfg.output.video) and not args.no_video
+    if video:
+        require_cv2()      # brak pakietu ma wyjść od razu, a nie po długiej symulacji
     outdir = make_run_outdir(base_outdir, tag)
     map_path = resolve_map(cfg, args.scenario)
 
@@ -109,7 +112,7 @@ def main(argv=None):
 
     print(f"Mapa: {map_path}\nN={cfg.agents.count}  zamknięte: {cfg.exits.closed or '-'}  seed={cfg.seed}")
     sim = Simulation(cfg, map_path, backend=args.backend, progress=progress,
-                     record=bool(cfg.output.video) and not args.no_video)
+                     record=video)
     print(f"Backend fizyki: {sim.phys.backend}")
     ar = sim.area
     print(f"Teren: aktywne {ar['aktywne_m2']:.0f} m2, wyłączone (odcięte) {ar['wylaczone_m2']:.0f} m2; "
@@ -128,6 +131,7 @@ def main(argv=None):
         vp = render_video(
             res, os.path.join(outdir, f"{tag}.mp4"), fps=int(cfg.output.fps),
             progress_every=int(cfg.output.render_progress_every),
+            interpolate=int(cfg.output.interpolate), height=int(cfg.output.video_height),
         )
         print("Wideo:", vp)
     print("Wyniki w:", outdir)

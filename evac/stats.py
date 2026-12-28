@@ -227,11 +227,25 @@ def plot_curve(res, path):
     plt.close(fig)
 
 
-def draw_map(ax, sc, cfg=None, light=True, draw_exits=True, exit_open=None, legend=True):
-    """Rysuj mapę bazową w stylu mapa_ms.py, z warstwami geometrii sceny."""
+# kolory mapy bazowej (wykresy PNG); wideo nadpisuje je ciemnym motywem z evac/render.py
+MAP_THEME = {
+    "terrain": "#dfe8cf", "tunnel_edge": "#777", "path": "#cfc6b8", "boundary": "#d7191c", "boundary_lw": 2.2,
+    "court": "#5fa889", "gym": "#d9cdb8", "surface": "#ccc", "edge": "white", "crown": "#6f9a4a", "crown_alpha": 0.18,
+    "toi": "#1d6fd1", "bench": "#8a5a2b", "trunk": "#5b3714", "obstacle": "#8d979b", "hedge": "#4f7a3a",
+    "fence": "#222", "grill": "#333", "grill_edge": "#e8590c", "barrier": "k",
+}
+
+
+def draw_map(ax, sc, cfg=None, light=True, draw_exits=True, exit_open=None, legend=True,
+             theme=None, labels=True, points_per_m=None):
+    """Rysuj mapę bazową w stylu mapa_ms.py, z warstwami geometrii sceny.
+
+    `theme` nadpisuje kolory z MAP_THEME, `labels=False` pomija podpisy chodników, boisk i toi-toi,
+    `points_per_m` to skala rysunku (punkty na metr) dla szerokości chodników; None = z rozmiaru wykresu."""
     from matplotlib.lines import Line2D
     from matplotlib.patches import Circle, Patch, Polygon
 
+    th = {**MAP_THEME, **(theme or {})}
     cfg = cfg or sc.cfg
     und = getattr(cfg.output, "underlay", None) if cfg is not None else None
     has_underlay = False
@@ -241,10 +255,10 @@ def draw_map(ax, sc, cfg=None, light=True, draw_exits=True, exit_open=None, lege
                   zorder=0, origin="upper")
         has_underlay = True
     data = getattr(sc, "data", {})
-    terrain_color = "none" if has_underlay else "#dfe8cf"
+    terrain_color = "none" if has_underlay else th["terrain"]
     ax.add_patch(Polygon(sc.polygon, closed=True, fc=terrain_color, ec="none", lw=0, zorder=1))
     for t in sc.tunnels:
-        ax.add_patch(Polygon(t, closed=True, fc=terrain_color, ec="#777", lw=0.8, zorder=1))
+        ax.add_patch(Polygon(t, closed=True, fc=terrain_color, ec=th["tunnel_edge"], lw=0.8, zorder=1))
 
     x0, y0, x1, y1 = sc.bounds
     for k in data.get("kontury", []):
@@ -256,16 +270,17 @@ def draw_map(ax, sc, cfg=None, light=True, draw_exits=True, exit_open=None, lege
             x0, y0 = min(x0, float(extra[:, 0].min())), min(y0, float(extra[:, 1].min()))
             x1, y1 = max(x1, float(extra[:, 0].max())), max(y1, float(extra[:, 1].max()))
     fig_w, fig_h = ax.figure.get_size_inches()
-    points_per_m = 72.0 * min(fig_w / max(x1 - x0 + 20.0, 1.0), fig_h / max(y1 - y0 + 10.0, 1.0))
+    if points_per_m is None:
+        points_per_m = 72.0 * min(fig_w / max(x1 - x0 + 20.0, 1.0), fig_h / max(y1 - y0 + 10.0, 1.0))
     for c in data.get("chodniki", []):
         if "os" in c:
             pts = np.asarray(c["os"], dtype=float)
             width = max(float(c.get("szerokosc_m", 1.5)) * points_per_m, 0.4)
-            ax.plot(pts[:, 0], pts[:, 1], color="#cfc6b8", lw=width, solid_capstyle="butt",
+            ax.plot(pts[:, 0], pts[:, 1], color=th["path"], lw=width, solid_capstyle="butt",
                     solid_joinstyle="round", zorder=2)
             seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
             length = float(seg.sum())
-            if length > 12:
+            if labels and length > 12:
                 target = length * 0.5
                 i = int(np.searchsorted(np.cumsum(seg), target, side="left"))
                 before = float(seg[:i].sum())
@@ -273,70 +288,71 @@ def draw_map(ax, sc, cfg=None, light=True, draw_exits=True, exit_open=None, lege
                 ax.text(p[0], p[1], f"{c.get('id', '')}\n{float(c.get('szerokosc_m', 1.5)):.1f} m",
                         fontsize=5, ha="center", va="center", color="#5a4a35", zorder=6)
         elif "obrys" in c:
-            ax.add_patch(Polygon(c["obrys"], closed=True, fc="#cfc6b8", ec="none", zorder=2))
+            ax.add_patch(Polygon(c["obrys"], closed=True, fc=th["path"], ec="none", zorder=2))
 
     boundary = np.asarray(sc.polygon, dtype=float)
     boundary = np.vstack((boundary, boundary[0]))
-    ax.plot(boundary[:, 0], boundary[:, 1], color="#d7191c", lw=2.2, zorder=3)
+    ax.plot(boundary[:, 0], boundary[:, 1], color=th["boundary"], lw=th["boundary_lw"], zorder=3)
     for k in data.get("kontury", []):
         pts = np.asarray(k["linia"], dtype=float)
-        ax.plot(pts[:, 0], pts[:, 1], color="#d7191c", lw=2.2, zorder=3)
+        ax.plot(pts[:, 0], pts[:, 1], color=th["boundary"], lw=th["boundary_lw"], zorder=3)
         extra = np.asarray(k.get("ciag_dalszy_kropki", []), dtype=float)
         if extra.size:
-            ax.plot(extra[:, 0], extra[:, 1], color="#d7191c", lw=2.2, ls=(0, (1, 2.5)), zorder=3)
+            ax.plot(extra[:, 0], extra[:, 1], color=th["boundary"], lw=th["boundary_lw"], ls=(0, (1, 2.5)), zorder=3)
 
     surface_styles = {
-        "boisko do siatkówki": ("#5fa889", "siatkówka"),
-        "boisko do koszykówki": ("#5fa889", "koszykówka"),
-        "siłownia zewnętrzna": ("#d9cdb8", "siłownia"),
+        "boisko do siatkówki": (th["court"], "siatkówka"),
+        "boisko do koszykówki": (th["court"], "koszykówka"),
+        "siłownia zewnętrzna": (th["gym"], "siłownia"),
     }
     for p in data.get("powierzchnie", []):
-        color, label = surface_styles.get(p.get("rodzaj"), ("#ccc", p.get("id", "")))
+        color, label = surface_styles.get(p.get("rodzaj"), (th["surface"], p.get("id", "")))
         outline = np.asarray(p["obrys"], dtype=float)
-        ax.add_patch(Polygon(outline, closed=True, fc=color, ec="white", lw=0.5, zorder=3))
+        ax.add_patch(Polygon(outline, closed=True, fc=color, ec=th["edge"], lw=0.5, zorder=3))
         if p.get("pole_gry"):
             playing = np.asarray(p["pole_gry"], dtype=float)
-            ax.add_patch(Polygon(playing, closed=True, fc="#5fa889", ec="white", lw=0.6, zorder=3.1))
+            ax.add_patch(Polygon(playing, closed=True, fc=th["court"], ec=th["edge"], lw=0.6, zorder=3.1))
             center = playing.mean(axis=0)
         else:
             center = outline.mean(axis=0)
-        ax.text(center[0], center[1], label, ha="center", va="center", fontsize=7, weight="bold",
-                color="white" if str(p.get("rodzaj", "")).startswith("boisko") else "#5a4a35", zorder=7)
+        if labels:
+            ax.text(center[0], center[1], label, ha="center", va="center", fontsize=7, weight="bold",
+                    color="white" if str(p.get("rodzaj", "")).startswith("boisko") else "#5a4a35", zorder=7)
 
-    obstacle_colors = {"toi-toi": "#1d6fd1", "ławka": "#8a5a2b", "drzewo": "#5b3714"}
+    obstacle_colors = {"toi-toi": th["toi"], "ławka": th["bench"], "drzewo": th["trunk"]}
     active_obstacles = [o for o in data.get("przeszkody", []) if o.get("aktywna", True)]
     toi = [o for o in active_obstacles if o.get("rodzaj") == "toi-toi"]
     for o in active_obstacles:
         kind = o.get("rodzaj")
-        color = obstacle_colors.get(kind, "#8d979b")
+        color = obstacle_colors.get(kind, th["obstacle"])
         if kind == "drzewo" and o.get("srodek") and o.get("srednica_korony_m"):
             ax.add_patch(Circle(o["srodek"], float(o["srednica_korony_m"]) / 2,
-                                fc="#6f9a4a", ec="none", alpha=0.18, zorder=2.5))
+                                fc=th["crown"], ec="none", alpha=th["crown_alpha"], zorder=2.5))
         if "linia" in o:
             pts = np.asarray(o["linia"], dtype=float)
-            line_color = "#4f7a3a" if kind == "żywopłot" else "#222"
+            line_color = th["hedge"] if kind == "żywopłot" else th["fence"]
             ax.plot(pts[:, 0], pts[:, 1], color=line_color, lw=3 if kind == "żywopłot" else 1.8, zorder=4)
         elif "obrys" in o:
             ax.add_patch(Polygon(o["obrys"], closed=True, fc=color,
-                                 ec=color if kind == "drzewo" else "white",
+                                 ec=color if kind == "drzewo" else th["edge"],
                                  lw=0.8 if kind == "drzewo" else 0.4, zorder=5))
         elif "xy" in o:
-            ax.add_patch(Circle(o["xy"], float(o.get("promien_m", 0.4)), fc=color, ec="white", lw=0.4, zorder=5))
+            ax.add_patch(Circle(o["xy"], float(o.get("promien_m", 0.4)), fc=color, ec=th["edge"], lw=0.4, zorder=5))
 
     for o in sc.bench_obstacles:
-        ax.add_patch(Polygon(o, closed=True, fc="#8a5a2b", ec="white", lw=0.4, zorder=5))
+        ax.add_patch(Polygon(o, closed=True, fc=th["bench"], ec=th["edge"], lw=0.4, zorder=5))
     for o in sc.tree_obstacles:
-        ax.add_patch(Polygon(o, closed=True, fc="#5b3714", ec="#5b3714", lw=0.4, zorder=5))
+        ax.add_patch(Polygon(o, closed=True, fc=th["trunk"], ec=th["trunk"], lw=0.4, zorder=5))
     for g in sc.grills:
-        ax.plot([g["xy"][0]], [g["xy"][1]], marker="s", ms=5, color="#333", mec="#e8590c", mew=1.2, zorder=5)
+        ax.plot([g["xy"][0]], [g["xy"][1]], marker="s", ms=5, color=th["grill"], mec=th["grill_edge"], mew=1.2, zorder=5)
     for b in sc.barriers:
-        ax.plot([b["from"][0], b["to"][0]], [b["from"][1], b["to"][1]], color="k", lw=2, zorder=4)
+        ax.plot([b["from"][0], b["to"][0]], [b["from"][1], b["to"][1]], color=th["barrier"], lw=2, zorder=4)
     for ln in sc.lines:
         if not any(o.get("id") == ln["id"] for o in active_obstacles):
             ax.plot(ln["pts"][:, 0], ln["pts"][:, 1],
-                    color="#4f7a3a" if ln["rodzaj"] == "żywopłot" else "#222",
+                    color=th["hedge"] if ln["rodzaj"] == "żywopłot" else th["fence"],
                     lw=3 if ln["rodzaj"] == "żywopłot" else 1.8, zorder=4)
-    if toi:
+    if toi and labels:
         centers = [np.asarray(o.get("obrys", [o.get("xy", [0, 0])]), dtype=float).mean(axis=0) for o in toi]
         center = np.asarray(centers).mean(axis=0)
         ax.annotate(f"toi-toi ×{len(toi)}", center, xytext=(0, 9), textcoords="offset points",

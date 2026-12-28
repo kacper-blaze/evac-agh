@@ -50,6 +50,7 @@ def one(job):
         render_video(
             res, os.path.join(outdir, tag + ".mp4"), fps=int(cfg.output.fps),
             progress_every=int(cfg.output.render_progress_every),
+            interpolate=int(cfg.output.interpolate), height=int(cfg.output.video_height),
         )
     row = {"scenariusz_bram": name, "zestaw_zdarzen": event or "-", **out["summary"]}
     print(f"   gotowe: {tag}  ({res.wall_time_s:.0f} s)", flush=True)
@@ -118,6 +119,9 @@ def main():
     ap.add_argument("--video-first", action="store_true", help="wideo tylko dla pierwszego ziarna każdej kombinacji")
     ap.add_argument("--set", action="append", default=[], help="nadpisanie: klucz.podklucz=wartosc")
     a = ap.parse_args()
+    if a.video or a.video_first:
+        from evac.render import require_cv2
+        require_cv2()
     os.makedirs(a.out, exist_ok=True)
     if a.gates:
         combos = [(g, GATE_SCENARIOS[g], None) for g in a.gates]
